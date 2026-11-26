@@ -17,9 +17,11 @@ describe('Collaborators', () => {
           updateInvitation: jest.fn().mockResolvedValue(),
           listCollaborators: jest.fn().mockResolvedValue([]),
           removeCollaborator: jest.fn().mockResolvedValue(),
-          addCollaborator: jest.fn().mockResolvedValue()
+          addCollaborator: jest.fn().mockResolvedValue(),
+          listTeams: jest.fn()
         }
-      }
+      },
+      paginate: jest.fn().mockResolvedValue([])
     }
   })
 
@@ -148,6 +150,83 @@ describe('Collaborators', () => {
         owner: 'bkeepers',
         repo: 'test'
       })
+    })
+  })
+
+  describe('custom repository roles', () => {
+    const role = 'custom-role'
+    const user = (login, roleName) => ({ login, role_name: roleName, permissions: { admin: false, maintain: false, push: true, triage: true, pull: true } })
+    const expectApplied = () => expect(github.rest.repos.addCollaborator).toHaveBeenCalledWith({
+      owner: 'bkeepers',
+      repo: 'test',
+      username: 'alice',
+      permission: role
+    })
+
+    it('does not update a custom role that is already in effect', async () => {
+      const plugin = configure([{ username: 'alice', permission: role }])
+      github.rest.repos.listCollaborators.mockResolvedValueOnce({ data: [user('alice', role)] })
+      await plugin.sync()
+      expect(github.rest.repos.addCollaborator).not.toHaveBeenCalled()
+    })
+
+    it('updates a collaborator whose role differs from the custom role', async () => {
+      const plugin = configure([{ username: 'alice', permission: role }])
+      github.rest.repos.listCollaborators.mockResolvedValueOnce({ data: [user('alice', 'write')] })
+      await plugin.sync()
+      expectApplied()
+    })
+
+    it('does not hide a missing direct grant when a team grants the custom role', async () => {
+      github.paginate.mockResolvedValue([{ slug: 'my-team', permission: role }])
+      const plugin = configure([{ username: 'alice', permission: role }])
+      github.rest.repos.listCollaborators.mockResolvedValueOnce({ data: [user('alice', role)] })
+      await plugin.sync()
+      expectApplied()
+    })
+
+    it('updates the custom role when the repo teams cannot be listed', async () => {
+      github.paginate.mockRejectedValue(Object.assign(new Error('Forbidden'), { status: 403 }))
+      const plugin = configure([{ username: 'alice', permission: role }])
+      github.rest.repos.listCollaborators.mockResolvedValueOnce({ data: [user('alice', role)] })
+      await plugin.sync()
+      expectApplied()
+    })
+
+    it('trusts the role when only teams with other roles are on the repo', async () => {
+      github.paginate.mockResolvedValue([{ slug: 'readers', permission: 'pull' }])
+      const plugin = configure([{ username: 'alice', permission: role }])
+      github.rest.repos.listCollaborators.mockResolvedValueOnce({ data: [user('alice', role)] })
+      await plugin.sync()
+      expect(github.rest.repos.addCollaborator).not.toHaveBeenCalled()
+    })
+
+    it('compares a built-in role by flags when a team grants a custom role', async () => {
+      const plugin = configure([{ username: 'alice', permission: 'push' }])
+      github.rest.repos.listCollaborators.mockResolvedValueOnce({ data: [user('alice', role)] })
+      await plugin.sync()
+      expect(github.rest.repos.addCollaborator).not.toHaveBeenCalled()
+    })
+
+    it('only lists the repo teams when a custom role is configured', async () => {
+      const plugin = configure([{ username: 'alice', permission: 'push' }])
+      github.rest.repos.listCollaborators.mockResolvedValueOnce({ data: [user('alice', 'write')] })
+      await plugin.sync()
+      expect(github.paginate).not.toHaveBeenCalled()
+    })
+
+    it('does not leak role_name into the update payload', async () => {
+      const plugin = configure([{ username: 'alice', permission: role }])
+      github.rest.repos.listCollaborators.mockResolvedValueOnce({ data: [user('alice', 'write')] })
+      await plugin.sync()
+      expect(Object.keys(github.rest.repos.addCollaborator.mock.calls[0][0]).sort()).toEqual(['owner', 'permission', 'repo', 'username'])
+    })
+
+    it('does not treat a pending invitation as the custom role', async () => {
+      const plugin = configure([{ username: 'alice', permission: role }])
+      github.rest.repos.listInvitations.mockResolvedValueOnce({ data: [{ id: 7, invitee: { login: 'alice' }, permissions: 'write' }] })
+      await plugin.sync()
+      expect(github.rest.repos.updateInvitation).toHaveBeenCalled()
     })
   })
 })
