@@ -54,6 +54,20 @@ describe('Repository', () => {
       })
     })
 
+    it('reconciles allow_forking when it is the only difference', () => {
+      github.rest.repos.get.mockResolvedValueOnce({ data: { name: 'test', topics: [], allow_forking: true } })
+      const plugin = configure({ allow_forking: false })
+      return plugin.sync().then(() => {
+        expect(github.rest.repos.update).toHaveBeenCalledWith({
+          owner: 'bkeepers',
+          repo: 'test',
+          name: 'test',
+          allow_forking: false,
+          mediaType: { previews: ['nebula-preview'] }
+        })
+      })
+    })
+
     it('handles renames', () => {
       const plugin = configure({
         name: 'new-name'
