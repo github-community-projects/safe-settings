@@ -817,7 +817,12 @@ module.exports = (robot, { getRouter }, Settings = require('./lib/settings')) =>
 
     // Another safe-settings deployment (e.g. prod and non-prod apps on the same org)
     // creates runs with the same name, but only the creating app can update them.
-    if (appId && check_run.app && check_run.app.id !== appId) {
+    if (!appId) {
+      const github = await robot.auth()
+      const app = await github.rest.apps.getAuthenticated()
+      appId = app.data.id
+    }
+    if (check_run.app && check_run.app.id !== appId) {
       robot.log.debug(' Check run belongs to another app, returning...')
       return
     }
