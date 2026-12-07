@@ -65,6 +65,8 @@ describe('Repository', () => {
           allow_forking: false,
           mediaType: { previews: ['nebula-preview'] }
         })
+      })
+    })
 
     it('does not update a repository whose only difference is has_downloads', () => {
       // GitHub retired repository Downloads and always returns has_downloads: false,
