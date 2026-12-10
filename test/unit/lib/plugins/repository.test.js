@@ -13,10 +13,14 @@ describe('Repository', () => {
         getBranch: jest.fn().mockResolvedValue({ data: { name: 'main', commit: { sha: 'abc123' } } }),
         update: jest.fn().mockResolvedValue(),
         renameBranch: jest.fn().mockResolvedValue(),
+        getBranchProtection: jest.fn(),
+        deleteBranchProtection: jest.fn().mockResolvedValue(),
         replaceAllTopics: jest.fn().mockResolvedValue()
       },
       git: {
-        createRef: jest.fn().mockResolvedValue()
+        createRef: jest.fn().mockResolvedValue(),
+        getRef: jest.fn(),
+        deleteRef: jest.fn().mockResolvedValue()
       }
     }
   }
@@ -125,6 +129,21 @@ describe('Repository', () => {
         env.CREATE_DEFAULT_BRANCH = false
       })
 
+      const notFound = Object.assign(new Error('Not Found'), { status: 404 })
+      const leftoverBranch = (oldSha, { isProtected = true, newSha = 'abc123' } = {}) => {
+        github.rest.git.getRef.mockReset().mockImplementation(({ ref }) => {
+          const sha = ref === 'heads/master' ? oldSha : newSha
+          return sha ? Promise.resolve({ data: { object: { sha } } }) : Promise.reject(notFound)
+        })
+        github.rest.repos.getBranchProtection.mockReset().mockImplementation(() => isProtected ? Promise.resolve({ data: {} }) : Promise.reject(notFound))
+      }
+
+      beforeEach(() => {
+        github.rest.repos.deleteBranchProtection.mockReset().mockResolvedValue()
+        github.rest.git.deleteRef.mockReset().mockResolvedValue()
+        leftoverBranch(undefined)
+      })
+
       it('renames the current default branch when the configured branch is missing', () => {
         github.rest.repos.getBranch.mockRejectedValueOnce({ status: 404 })
         const plugin = configure({ default_branch: 'main' })
@@ -136,6 +155,43 @@ describe('Repository', () => {
             new_name: 'main'
           })
           expect(github.rest.git.createRef).not.toHaveBeenCalled()
+          expect(github.rest.git.deleteRef).not.toHaveBeenCalled()
+        })
+      })
+
+      it('deletes a protected old default branch that the rename left behind', () => {
+        github.rest.repos.getBranch.mockRejectedValueOnce({ status: 404 })
+        leftoverBranch('abc123')
+        return configure({ default_branch: 'main' }).sync().then(() => {
+          expect(github.rest.repos.deleteBranchProtection).toHaveBeenCalledWith({ owner: 'bkeepers', repo: 'test', branch: 'master' })
+          expect(github.rest.git.deleteRef).toHaveBeenCalledWith({ owner: 'bkeepers', repo: 'test', ref: 'heads/master' })
+        })
+      })
+
+      it('leaves an unprotected old default branch for the GitHub rename to remove', () => {
+        github.rest.repos.getBranch.mockRejectedValueOnce({ status: 404 })
+        leftoverBranch('abc123', { isProtected: false })
+        return configure({ default_branch: 'main' }).sync().then(() => {
+          expect(github.rest.git.deleteRef).not.toHaveBeenCalled()
+        })
+      })
+
+      it('keeps an old default branch that no longer points at the new branch', () => {
+        github.rest.repos.getBranch.mockRejectedValueOnce({ status: 404 })
+        leftoverBranch('def456')
+        return configure({ default_branch: 'main' }).sync().then(() => {
+          expect(github.rest.repos.deleteBranchProtection).not.toHaveBeenCalled()
+          expect(github.rest.git.deleteRef).not.toHaveBeenCalled()
+        })
+      })
+
+      it('still applies the other repository settings when the old branch cannot be deleted', () => {
+        github.rest.repos.getBranch.mockRejectedValueOnce({ status: 404 })
+        leftoverBranch('abc123')
+        github.rest.git.deleteRef.mockRejectedValueOnce({ status: 422 })
+        return configure({ default_branch: 'main', description: 'Renamed' }).sync().then(() => {
+          expect(github.rest.repos.update).toHaveBeenCalledWith(expect.objectContaining({ description: 'Renamed' }))
+          expect(log.error).toHaveBeenCalledWith(expect.stringContaining('could not delete it'))
         })
       })
     })
