@@ -13,12 +13,17 @@ describe('Repository', () => {
         getBranch: jest.fn().mockResolvedValue({ data: { name: 'main', commit: { sha: 'abc123' } } }),
         update: jest.fn().mockResolvedValue(),
         renameBranch: jest.fn().mockResolvedValue(),
+        getBranchProtection: jest.fn(),
+        deleteBranchProtection: jest.fn().mockResolvedValue(),
+        updateBranchProtection: jest.fn().mockResolvedValue(),
         replaceAllTopics: jest.fn().mockResolvedValue()
       },
       git: {
-        createRef: jest.fn().mockResolvedValue()
+        createRef: jest.fn().mockResolvedValue(),
+        getRef: jest.fn()
       }
-    }
+    },
+    graphql: jest.fn().mockResolvedValue({})
   }
   const log = jest.fn()
   log.debug = jest.fn()
@@ -164,6 +169,7 @@ describe('Repository', () => {
       github.rest.repos.get.mockResolvedValue({
         data: {
           name: 'test',
+          node_id: 'R_test',
           default_branch: 'master',
           topics: []
         }
@@ -179,6 +185,24 @@ describe('Repository', () => {
         env.CREATE_DEFAULT_BRANCH = false
       })
 
+      const notFound = Object.assign(new Error('Not Found'), { status: 404 })
+      const leftoverBranch = (oldSha, { isProtected = true, newSha = 'abc123' } = {}) => {
+        github.rest.git.getRef.mockReset().mockImplementation(({ ref }) => {
+          const sha = ref === 'heads/master' ? oldSha : newSha
+          return sha ? Promise.resolve({ data: { object: { sha } } }) : Promise.reject(notFound)
+        })
+        github.rest.repos.getBranchProtection.mockReset().mockImplementation(() => isProtected
+          ? Promise.resolve({ data: { enforce_admins: { enabled: false }, restrictions: { users: [], teams: [{ slug: 'team-b' }], apps: [] } } })
+          : Promise.reject(notFound))
+      }
+
+      beforeEach(() => {
+        github.rest.repos.deleteBranchProtection.mockReset().mockResolvedValue()
+        github.rest.repos.updateBranchProtection.mockReset().mockResolvedValue()
+        github.graphql.mockReset().mockResolvedValue({})
+        leftoverBranch(undefined)
+      })
+
       it('renames the current default branch when the configured branch is missing', () => {
         github.rest.repos.getBranch.mockRejectedValueOnce({ status: 404 })
         const plugin = configure({ default_branch: 'main' })
@@ -190,6 +214,49 @@ describe('Repository', () => {
             new_name: 'main'
           })
           expect(github.rest.git.createRef).not.toHaveBeenCalled()
+          expect(github.graphql).not.toHaveBeenCalled()
+        })
+      })
+
+      it('deletes a protected old default branch that the rename left behind', () => {
+        github.rest.repos.getBranch.mockRejectedValueOnce({ status: 404 })
+        leftoverBranch('abc123')
+        return configure({ default_branch: 'main' }).sync().then(() => {
+          expect(github.rest.repos.deleteBranchProtection).toHaveBeenCalledWith({ owner: 'bkeepers', repo: 'test', branch: 'master' })
+          expect(github.graphql).toHaveBeenCalledWith(expect.stringContaining('updateRefs'), { repositoryId: 'R_test', name: 'refs/heads/master', beforeOid: 'abc123' })
+          expect(github.rest.repos.updateBranchProtection).not.toHaveBeenCalled()
+        })
+      })
+
+      it('leaves an unprotected old default branch for the GitHub rename to remove', () => {
+        github.rest.repos.getBranch.mockRejectedValueOnce({ status: 404 })
+        leftoverBranch('abc123', { isProtected: false })
+        return configure({ default_branch: 'main' }).sync().then(() => {
+          expect(github.graphql).not.toHaveBeenCalled()
+        })
+      })
+
+      it('keeps an old default branch that no longer points at the new branch', () => {
+        github.rest.repos.getBranch.mockRejectedValueOnce({ status: 404 })
+        leftoverBranch('def456')
+        return configure({ default_branch: 'main' }).sync().then(() => {
+          expect(github.rest.repos.deleteBranchProtection).not.toHaveBeenCalled()
+          expect(github.graphql).not.toHaveBeenCalled()
+        })
+      })
+
+      it('puts the protection back and applies the other settings when the old branch cannot be deleted', () => {
+        github.rest.repos.getBranch.mockRejectedValueOnce({ status: 404 })
+        leftoverBranch('abc123')
+        github.graphql.mockRejectedValueOnce(new Error('Expected master to point at abc123'))
+        return configure({ default_branch: 'main', description: 'Renamed' }).sync().then(() => {
+          expect(github.rest.repos.updateBranchProtection).toHaveBeenCalledWith(expect.objectContaining({
+            branch: 'master',
+            enforce_admins: false,
+            restrictions: { users: [], teams: ['team-b'], apps: [] }
+          }))
+          expect(github.rest.repos.update).toHaveBeenCalledWith(expect.objectContaining({ description: 'Renamed' }))
+          expect(log.error).toHaveBeenCalledWith(expect.stringContaining('its protection is put back'))
         })
       })
     })
