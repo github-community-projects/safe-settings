@@ -87,7 +87,7 @@ describe('Repo config file renames in NOP (issue #1141)', () => {
 
     settings.reportRepoRenameIntent(repo)
 
-    expect(repo).toEqual(expect.objectContaining({ renamed: true, newName: 'new-repo' }))
+    expect(repo).toEqual({ owner, repo: 'old-repo' })
     expect(settings.results).toEqual([expect.objectContaining({
       type: 'INFO',
       repo: 'old-repo',

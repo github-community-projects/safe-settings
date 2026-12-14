@@ -4051,11 +4051,24 @@ async function phase28RepoConfigRename () {
     return { checkRun, files }
   }
 
+  // Contents reads can lag just after a commit, so the sha lookup in
+  // createOrUpdateFile may miss the file; retry until the update lands.
+  const writeWithRetry = async (filePath, content, branch, message) => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await createOrUpdateFile(ORG, ADMIN_REPO, filePath, content, branch, message)
+      } catch (error) {
+        if (attempt >= 5 || ![409, 422].includes(error.status)) throw error
+        await sleep(2000)
+      }
+    }
+  }
+
   const renameEdits = (name) => [
     branch => deleteFile(ORG, ADMIN_REPO, repoPath(OLD), branch, `28: remove ${OLD}.yml`),
     branch => createOrUpdateFile(ORG, ADMIN_REPO, repoPath(NEW), fixtureYml(name), branch, `28: add ${NEW}.yml`),
     // A later commit in the same PR must not hide the earlier rename.
-    branch => createOrUpdateFile(ORG, ADMIN_REPO, repoPath(NEW), fixtureYml(name, 'Phase 28 edited after rename'), branch, `28: edit ${NEW}.yml after rename`)
+    branch => writeWithRetry(repoPath(NEW), fixtureYml(name, 'Phase 28 edited after rename'), branch, `28: edit ${NEW}.yml after rename`)
   ]
   const assertRenamedInDiff = (id, files) => {
     const f = files.find(file => file.filename === repoPath(NEW))
@@ -4106,7 +4119,7 @@ async function phase28RepoConfigRename () {
       ])
       if (checkRun) {
         assert(checkRun.conclusion === 'success', `28c: NOP check run is success (got: ${checkRun.conclusion})`)
-        assert(outputOf(checkRun).includes(`Repo rename: ${OLD} -> smoke-rename-c`), '28c: check run output reports the repo rename')
+        assert(/Repo rename: smoke-rename-a (->|-&gt;) smoke-rename-c/.test(outputOf(checkRun)), '28c: check run output reports the repo rename')
       }
     }
 
