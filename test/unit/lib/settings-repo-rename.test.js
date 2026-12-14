@@ -108,22 +108,32 @@ describe('Repo config file renames in NOP (issue #1141)', () => {
     expect(settings.results).toEqual([])
   })
 
-  it('skips invalid renamed repos in syncSelectedRepos and fails the run', async () => {
+  it.each([
+    ['no valid changes remain', [], []],
+    ['a valid repo remains', [{ owner, repo: 'other' }], []],
+    ['a changed suborg remains', [], [{ name: 'team.yml' }]]
+  ])('skips invalid renamed repos in syncSelectedRepos when %s', async (_, validRepos, subOrgs) => {
     context.octokit.rest.repos.get.mockRejectedValue(notFound())
     jest.spyOn(Settings.prototype, 'getSubOrgConfigs').mockResolvedValue({})
     jest.spyOn(Settings.prototype, 'syncOrgLevelRulesets').mockResolvedValue()
     jest.spyOn(Settings.prototype, 'loadConfigs').mockResolvedValue()
+    jest.spyOn(Settings.prototype, 'getReposRemovedFromSubOrgTargeting').mockResolvedValue({ repos: [], previousPluginSections: [] })
+    jest.spyOn(Settings.prototype, 'eachRepositoryRepos').mockResolvedValue([])
     const updateRepos = jest.spyOn(Settings.prototype, 'updateRepos').mockResolvedValue()
     const syncApps = jest.spyOn(Settings.prototype, 'syncAppInstallations').mockResolvedValue()
     let finished
     jest.spyOn(Settings.prototype, 'handleResults').mockImplementation(async function () { finished = this })
 
-    const other = { owner, repo: 'other' }
-    await Settings.syncSelectedRepos(true, context, [renamed(), other], [], { restrictedRepos: {} }, 'head', {}, 'main')
+    await Settings.syncSelectedRepos(true, context, [renamed(), ...validRepos], subOrgs, { restrictedRepos: {} }, 'head', {}, 'main')
 
-    expect(updateRepos).toHaveBeenCalledTimes(1)
-    expect(updateRepos).toHaveBeenCalledWith(other)
-    expect(syncApps).toHaveBeenCalledWith(expect.objectContaining({ changedRepos: [other] }))
+    expect(updateRepos).toHaveBeenCalledTimes(validRepos.length)
+    for (const repo of validRepos) expect(updateRepos).toHaveBeenCalledWith(repo)
+    if (validRepos.length > 0 || subOrgs.length > 0) {
+      expect(syncApps).toHaveBeenCalledTimes(1)
+      expect(syncApps).toHaveBeenCalledWith(expect.objectContaining({ changedRepos: validRepos, changedSubOrgs: subOrgs }))
+    } else {
+      expect(syncApps).not.toHaveBeenCalled()
+    }
     expect(finished.errors).toEqual([expect.objectContaining({ repo: 'new-repo' })])
   })
 })
