@@ -60,8 +60,12 @@ new file. The rename still has to be recognised.
    already renamed in GitHub. The error message explains the supported method:
    keep the old filename and change `repository.name`.
 4. **A failed renamed file is not synced.** It is excluded from repo processing
-   and from the app-installation delta, so the report contains only the error,
-   not misleading "create repository" results.
+   and from the app-installation delta. If validation leaves both the changed
+   repo list and changed suborg list empty, app-installation reconciliation is
+   skipped rather than called with empty delta inputs. Empty inputs trigger a
+   full sync, which could otherwise report organization-wide reconciliation
+   from unchanged config instead of only the validation error. If valid repo or
+   suborg changes remain, reconciliation still runs for those changes.
 5. **Report the supported rename explicitly.** When a changed repo config file
    was not renamed and its `repository.name` differs from the filename, the
    check run adds an informational `Repo rename: <old> -> <new>` entry. A
@@ -85,6 +89,11 @@ new file. The rename still has to be recognised.
 - **Allow the "already renamed" case.** If a repository was renamed in GitHub,
   for example by an admin with `BLOCK_REPO_RENAME_BY_HUMAN` disabled, renaming
   its config file to match is legitimate and must not be blocked.
+- **Skip app reconciliation for an empty filtered delta.** The app-installation
+  sync interprets empty delta inputs as a full sync. Calling it after every
+  changed repo config was rejected would therefore process unchanged
+  organization-wide configuration; skip the call unless a valid repo or suborg
+  change remains.
 
 ## Consequences
 
