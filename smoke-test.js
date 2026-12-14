@@ -70,7 +70,7 @@ const CONFIG_PATH = process.env.CONFIG_PATH || '.github'
 const APP_ID = process.env.APP_ID
 const PRIVATE_KEY = (process.env.PRIVATE_KEY || '').replace(/\\n/g, '\n')
 
-const TEST_REPOS = ['test', 'demo-repo-service1', 'demo-repo-service2', 'combined-settings-repo', 'smoke-team-filter', 'smoke-rename-a', 'smoke-rename-b']
+const TEST_REPOS = ['test', 'demo-repo-service1', 'demo-repo-service2', 'combined-settings-repo', 'smoke-team-filter']
 const TEST_TEAMS = ['AD-GRP-PAYMENTS-PLATFORM-OWNERS', 'awesometeam-a-approvers', 'jefeish-edj-test']
 // Teams exercised by the team include/exclude filter phase (Phase 18).
 const SMOKE_FILTER_REPO = 'smoke-team-filter'
