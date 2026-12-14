@@ -68,10 +68,11 @@ new file. The rename still has to be recognised.
    source repository's settings.
 
    App-installation reconciliation honors the same exclusions in delta and full
-   syncs. Ignore rejected repo configs, suppress additions and removals for the
-   excluded names, and preserve their live app membership in full syncs. Skip
-   whole-installation switches between `all` and `selected` with an informational
-   message, since those operations cannot exempt individual repositories.
+   syncs. A rejected repo config alone does not trigger reconciliation. Suppress
+   additions and removals for the excluded names, and preserve their live app
+   membership in full syncs. Skip whole-installation switches between `all` and
+   `selected` with an informational message, since those operations cannot
+   exempt individual repositories.
    Unaffected repository changes continue to be reconciled.
 
    If validation leaves both the changed repo list and changed suborg list empty,

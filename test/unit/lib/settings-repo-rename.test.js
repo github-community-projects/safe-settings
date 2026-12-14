@@ -200,8 +200,31 @@ describe('Repo config file renames in NOP (issue #1141)', () => {
       ])
     }
 
-    it('excludes rejected targets from full repository traversal and full app reconciliation', async () => {
+    it('does not start full app reconciliation when only a rejected repo declares an app', async () => {
+      delete context.enterpriseSlug
       jest.spyOn(Settings.prototype, 'updateOrg').mockResolvedValue()
+      Settings.prototype.loadConfigs.mockImplementation(async function () {
+        this.subOrgConfigs = {}
+        this.repoConfigs = {
+          'NEW-REPO.yaml': { app_installations: [{ app_slug: 'rejected-only-app' }] }
+        }
+      })
+
+      await Settings.syncAll(true, context, context.repo(), { restrictedRepos: {} }, 'head', {}, { repos: [renamed()] })
+
+      expect(finished.errors).toEqual([expect.objectContaining({ repo: 'new-repo' })])
+      expect(finished.results.some(result => result.plugin === 'app_installations')).toBe(false)
+    })
+
+    it('reconciles an eligible repo app even when another repo rename is rejected', async () => {
+      jest.spyOn(Settings.prototype, 'updateOrg').mockResolvedValue()
+      Settings.prototype.loadConfigs.mockImplementation(async function () {
+        this.subOrgConfigs = {}
+        this.repoConfigs = {
+          'new-repo.yml': { app_installations: [{ app_slug: 'rejected-only-app' }] },
+          'valid-repo.yml': { app_installations: [app] }
+        }
+      })
 
       await Settings.syncAll(true, context, context.repo(), { restrictedRepos: {} }, 'head', {}, { repos: [renamed()] })
 
