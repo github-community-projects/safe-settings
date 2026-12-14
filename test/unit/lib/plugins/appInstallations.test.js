@@ -34,6 +34,43 @@ describe('AppInstallations', () => {
   })
 
   describe('syncDelta', () => {
+    it('excludes rejected repositories from both additions and removals', async () => {
+      const plugin = new AppInstallations(true, github, appGithub, { owner: 'org', repo: 'admin' }, 'ent', log, errors)
+      plugin.excludedRepoNames = new Set(['old-repo', 'new-repo'])
+
+      const result = await plugin.syncDelta([{
+        app_slug: 'copilot',
+        installation_id: 1,
+        repository_selection: ['NEW-REPO', 'valid-add'],
+        repository_unselection: ['OLD-REPO', 'valid-remove']
+      }, {
+        app_slug: 'another-app',
+        installation_id: 2,
+        repository_selection: ['new-repo'],
+        repository_unselection: ['old-repo']
+      }])
+
+      expect(result).toHaveLength(1)
+      expect(result[0].action.additions).toEqual(['valid-add'])
+      expect(result[0].action.deletions).toEqual(['valid-remove'])
+      expect(errors).toEqual([])
+    })
+
+    it('reports an informational skip for whole-org deltas with rejected repositories', async () => {
+      const plugin = new AppInstallations(true, github, appGithub, { owner: 'org', repo: 'admin' }, 'ent', log, errors)
+      plugin.excludedRepoNames = new Set(['old-repo', 'new-repo'])
+
+      const result = await plugin.syncDelta([{
+        app_slug: 'copilot', installation_id: 1, repository_selection: 'all'
+      }])
+
+      expect(result).toEqual([expect.objectContaining({
+        type: 'INFO',
+        action: expect.objectContaining({ msg: expect.stringContaining('cannot exclude'), additions: null, deletions: null })
+      })])
+      expect(appGithub.request).not.toHaveBeenCalled()
+    })
+
     it('returns empty array for no changes', async () => {
       const plugin = new AppInstallations(false, github, appGithub, { owner: 'org', repo: 'admin' }, 'ent', log, errors)
       const result = await plugin.syncDelta([])
@@ -189,6 +226,43 @@ describe('AppInstallations', () => {
   })
 
   describe('syncFull', () => {
+    it.each([
+      ['only rejected targets are desired', ['NEW-REPO']],
+      ['no repositories are desired', []]
+    ])('preserves excluded live membership when %s', async (_, repos) => {
+      appGithub.paginate.mockResolvedValue([{ name: 'OLD-REPO' }, { name: 'valid-remove' }])
+      const plugin = new AppInstallations(true, github, appGithub, { owner: 'org', repo: 'admin' }, 'ent', log, errors)
+      plugin.excludedRepoNames = new Set(['old-repo', 'new-repo'])
+
+      const result = await plugin.syncFull({
+        copilot: { installation_id: 1, repos: new Set(repos), current_selection: 'selected' }
+      })
+
+      expect(result).toHaveLength(1)
+      expect(result[0].action.additions).toBeNull()
+      expect(result[0].action.deletions).toEqual(['valid-remove'])
+      expect(errors).toEqual([])
+    })
+
+    it.each([
+      ['all', 'selected'],
+      [new Set(['valid-repo']), 'all']
+    ])('skips changing selection to %s from %s when repositories are excluded', async (repos, currentSelection) => {
+      const plugin = new AppInstallations(true, github, appGithub, { owner: 'org', repo: 'admin' }, 'ent', log, errors)
+      plugin.excludedRepoNames = new Set(['old-repo', 'new-repo'])
+
+      const result = await plugin.syncFull({
+        copilot: { installation_id: 1, repos, current_selection: currentSelection }
+      })
+
+      expect(result).toEqual([expect.objectContaining({
+        type: 'INFO',
+        action: expect.objectContaining({ msg: expect.stringContaining('cannot exclude'), additions: null, deletions: null })
+      })])
+      expect(appGithub.request).not.toHaveBeenCalled()
+      expect(errors).toEqual([])
+    })
+
     it('returns empty array for no desired state', async () => {
       const plugin = new AppInstallations(false, github, appGithub, { owner: 'org', repo: 'admin' }, 'ent', log, errors)
       const result = await plugin.syncFull({})

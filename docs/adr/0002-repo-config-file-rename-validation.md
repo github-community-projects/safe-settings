@@ -59,9 +59,23 @@ new file. The rename still has to be recognised.
    The exception covers aligning a config filename with a repository that was
    already renamed in GitHub. The error message explains the supported method:
    keep the old filename and change `repository.name`.
-4. **A failed renamed file is not synced.** It is excluded from repo processing
-   and from the app-installation delta. If validation leaves both the changed
-   repo list and changed suborg list empty, app-installation reconciliation is
+4. **A failed renamed file is excluded from every repository sync path.**
+   Validate before repository traversal or suborg-removal processing, and retain
+   both the old and new repository names as case-insensitive exclusions for the
+   run. This also applies when the PR changes `settings.yml` or a suborg config:
+   neither direct processing nor bulk traversal may process those repositories.
+   Protecting the old name prevents a rejected file rename from orphaning the
+   source repository's settings.
+
+   App-installation reconciliation honors the same exclusions in delta and full
+   syncs. Ignore rejected repo configs, suppress additions and removals for the
+   excluded names, and preserve their live app membership in full syncs. Skip
+   whole-installation switches between `all` and `selected` with an informational
+   message, since those operations cannot exempt individual repositories.
+   Unaffected repository changes continue to be reconciled.
+
+   If validation leaves both the changed repo list and changed suborg list empty,
+   app-installation reconciliation in the selected-repo path is
    skipped rather than called with empty delta inputs. Empty inputs trigger a
    full sync, which could otherwise report organization-wide reconciliation
    from unchanged config instead of only the validation error. If valid repo or
@@ -94,6 +108,11 @@ new file. The rename still has to be recognised.
   changed repo config was rejected would therefore process unchanged
   organization-wide configuration; skip the call unless a valid repo or suborg
   change remains.
+- **Retain exclusions beyond the changed-file list.** Filtering that list alone
+  does not prevent bulk traversal, suborg-removal processing, or app targeting
+  from rediscovering rejected repositories. Exclusions must survive all these
+  paths. In a full app sync, omission from desired state normally means removal,
+  so excluded repositories must retain their live membership instead.
 
 ## Consequences
 
@@ -112,6 +131,9 @@ new file. The rename still has to be recognised.
 - Enforcement depends on branch protection requiring the safe-settings check. A
   rename pushed directly, or merged despite the failure, behaves as before.
 - One extra `repos.get` call per renamed repo config file in a PR.
+- A rejected rename prevents app-installation selection-mode switches in that
+  dry run. The report explains the skipped switch; fix the rename before relying
+  on the preview of an organization-wide app-access change.
 
 ## Alternatives considered
 

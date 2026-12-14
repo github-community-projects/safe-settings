@@ -1,4 +1,6 @@
 const Settings = require('../../../lib/settings')
+const AppOctokitClient = require('../../../lib/appOctokitClient')
+const RepoSelector = require('../../../lib/repoSelector')
 
 describe('Repo config file renames in NOP (issue #1141)', () => {
   const owner = 'test-org'
@@ -135,5 +137,94 @@ describe('Repo config file renames in NOP (issue #1141)', () => {
       expect(syncApps).not.toHaveBeenCalled()
     }
     expect(finished.errors).toEqual([expect.objectContaining({ repo: 'new-repo' })])
+  })
+
+  it('blocks direct repository processing for both names of a rejected rename', async () => {
+    repoConfig = { repository: { name: 'old-repo' } }
+    const settings = build()
+    await settings.filterInvalidRenamedRepoConfigs([renamed()])
+    const getSubOrgConfigs = jest.spyOn(settings, 'getSubOrgConfigs')
+    Settings.prototype.getRepoConfigs.mockClear()
+
+    await settings.updateRepos({ owner, repo: 'NEW-REPO' })
+    await settings.updateRepos({ owner, repo: 'OLD-REPO' })
+
+    expect(getSubOrgConfigs).not.toHaveBeenCalled()
+    expect(Settings.prototype.getRepoConfigs).not.toHaveBeenCalled()
+    expect(settings.results).toEqual([expect.objectContaining({ type: 'ERROR', repo: 'new-repo' })])
+  })
+
+  describe('mixed PRs with a rejected rename', () => {
+    let updateRepos
+    let finished
+    const app = { app_slug: 'managed-app' }
+    const currentSuborg = { suborgrepos: ['NEW-REPO', 'valid-repo'], app_installations: [app] }
+
+    beforeEach(() => {
+      repoConfig = { repository: { name: 'old-repo' } }
+      context.appGithub = {}
+      context.enterpriseSlug = 'enterprise'
+      context.octokit.paginate = jest.fn().mockResolvedValue(
+        ['OLD-REPO', 'NEW-REPO', 'valid-repo'].map(name => ({ owner: { login: owner }, name }))
+      )
+      jest.spyOn(Settings.prototype, 'loadConfigs').mockImplementation(async function () {
+        this.subOrgConfigs = { team: currentSuborg }
+        this.repoConfigs = {
+          'new-repo.yml': { ...repoConfig, app_installations: [{ app_slug: 'rejected-only-app' }] },
+          'valid-repo.yml': { app_installations: [app] }
+        }
+      })
+      jest.spyOn(Settings.prototype, 'getSubOrgConfigs').mockResolvedValue({ team: currentSuborg })
+      jest.spyOn(Settings.prototype, 'syncOrgLevelRulesets').mockResolvedValue()
+      updateRepos = jest.spyOn(Settings.prototype, 'updateRepos').mockResolvedValue()
+      jest.spyOn(Settings.prototype, 'handleResults').mockImplementation(async function () { finished = this })
+      jest.spyOn(AppOctokitClient.prototype, 'listOrgInstallations').mockResolvedValue([
+        { ...app, id: 1, repository_selection: 'selected' }
+      ])
+      jest.spyOn(AppOctokitClient.prototype, 'listInstallationRepos').mockResolvedValue([
+        { name: 'OLD-REPO' }, { name: 'removed-valid' }
+      ])
+      jest.spyOn(RepoSelector.prototype, 'resolve').mockImplementation(async criteria => new Set(criteria.names))
+    })
+
+    const expectOnlyValidChanges = () => {
+      const processed = updateRepos.mock.calls.map(([repo]) => repo.repo)
+      expect(processed).not.toContain('OLD-REPO')
+      expect(processed).not.toContain('NEW-REPO')
+      expect(updateRepos).toHaveBeenCalledWith({ owner, repo: 'valid-repo' }, undefined)
+      expect(finished.errors).toEqual([expect.objectContaining({ repo: 'new-repo' })])
+      expect(finished.results.filter(result => result.plugin === 'app_installations')).toEqual([
+        expect.objectContaining({
+          action: expect.objectContaining({ additions: ['valid-repo'], deletions: ['removed-valid'] })
+        })
+      ])
+    }
+
+    it('excludes rejected targets from full repository traversal and full app reconciliation', async () => {
+      jest.spyOn(Settings.prototype, 'updateOrg').mockResolvedValue()
+
+      await Settings.syncAll(true, context, context.repo(), { restrictedRepos: {} }, 'head', {}, { repos: [renamed()] })
+
+      expect(updateRepos).toHaveBeenCalledTimes(1)
+      expectOnlyValidChanges()
+    })
+
+    it('validates before suborg removals and excludes rejected targets from suborg traversal and app deltas', async () => {
+      const removals = jest.spyOn(Settings.prototype, 'getReposRemovedFromSubOrgTargeting').mockImplementation(async function () {
+        expect(this.errors).toEqual([expect.objectContaining({ repo: 'new-repo' })])
+        return { repos: ['OLD-REPO', 'NEW-REPO', 'removed-valid'], previousPluginSections: [] }
+      })
+      jest.spyOn(Settings.prototype, 'loadYamlFromRef').mockResolvedValue({
+        suborgrepos: ['OLD-REPO', 'removed-valid'], app_installations: [app]
+      })
+
+      await Settings.syncSelectedRepos(true, context, [renamed()], [{ repo: 'team', path: '.github/suborgs/team.yml' }],
+        { restrictedRepos: {} }, 'head', {}, 'main')
+
+      expect(removals).toHaveBeenCalledTimes(1)
+      expect(updateRepos).toHaveBeenCalledTimes(2)
+      expect(updateRepos).toHaveBeenCalledWith({ owner, repo: 'removed-valid' })
+      expectOnlyValidChanges()
+    })
   })
 })
