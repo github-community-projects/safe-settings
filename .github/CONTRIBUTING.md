@@ -33,6 +33,34 @@ Work in Progress pull requests are also welcome to get feedback early on, or if 
 - Create a branch with a name that identifies the user and nature of the changes (similar to `user/branch-purpose`)
 - Open a pull request and request a review from the `@github/ps-delivery` team
 
+## Error handling in app code
+
+Safe-settings runs as one long-lived Node.js process that handles many webhooks and syncs at once. A promise rejection that nothing catches crashes the whole process, which stops every sync running on that pod. Those syncs are not retried, because GitHub already recorded the webhook as delivered. [#1117](https://github.com/github-community-projects/safe-settings/pull/1117) fixed one such crash. Follow these rules when changing the code.
+
+**Await or return every promise.** A `try`/`catch` or `.catch()` only sees errors from promises the code inside it waits on. If you start work and don't await or return its promise, any failure escapes every caller.
+
+```js
+// Don't: the side effects in `promises` are never awaited.
+if (this.nop) {
+  return Promise.resolve(resArray)
+}
+return Promise.all(promises)
+
+// Do: wait for every side effect, and handle each failure.
+const settled = Promise.all(promises.map(p =>
+  Promise.resolve(p).catch(e => this.handleSideEffectError(e, resArray))
+))
+return this.nop ? settled.then(() => resArray) : settled
+```
+
+**Handle failures where they happen.** If one API call fails for one repo, report it for that repo and continue with the rest. Use the plugin's error stash (`this.logError()`, or a `NopCommand` with type `ERROR` in dry-run mode) so the failure appears in the check run. Don't let it end the whole sync.
+
+**Don't treat every error as a missing resource.** Check `e.status` before acting on a 404, and make sure the 404 came from the request you expect. For example, a missing branch isn't a missing repo.
+
+**Don't add a process-wide handler that swallows errors.** Registering a `process.on('unhandledRejection')` listener stops Node from crashing, and the process then keeps running in an unknown state. To report crashes, use `process.on('uncaughtExceptionMonitor', ...)`, which observes the error without preventing the exit. To report webhook handler failures, use `robot.onError(...)`. If you do add a handler that keeps the process alive, it should stop accepting new work, let in-progress syncs finish, then exit.
+
+**Test the failure path.** For code that makes API calls, add a unit test where the call fails, and check that the error is reported and doesn't escape.
+
 ## Releasing
 
 If you are the current maintainer of this action:

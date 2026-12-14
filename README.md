@@ -449,6 +449,8 @@ As a result, sync time is driven mostly by the number of writes, not by CPU. A c
 
 For orgs with more than about 3,000 repos, avoid `repository:` entries in `.github/settings.yml`. Put them in suborg (`.github/suborgs/*.yml`) or repo (`.github/repos/*.yml`) files instead, so each change touches fewer repos. If org-wide repository settings are unavoidable, apply them during a maintenance window, prevent pods from being scaled down while the sync runs, and check the results afterward.
 
+For Kubernetes replica counts, autoscaling, resources and probes, see [Scaling and resources](docs/deploy.md#scaling-and-resources).
+
 #### Comparing changes with GitHub
 To determine if there are `real` changes, the code will generate a detailed list of `additions`, `modifications`, and `deletions` compared to the settings in GitHub:
 
@@ -574,6 +576,8 @@ Here is a screenshot of what the users will see in the `checkrun` page:
 
 ### Error handling
 The app creates a `Check` at the end of its processing to indicate if there were any errors. The `Check` is called `safe-settings` and corresponds to the latest commit on the `default` branch of the `admin` repo.
+
+If you change the app code, follow [Error handling in app code](.github/CONTRIBUTING.md#error-handling-in-app-code). An error that nothing catches crashes the process and stops every sync running on that pod.
 
 Here is an example of a `checkrun` result:
 <p>
