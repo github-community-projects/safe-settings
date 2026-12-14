@@ -323,15 +323,24 @@ module.exports = (robot, { getRouter }, Settings = require('./lib/settings')) =>
     }))
   }
 
+  // Accepts filenames or pulls.listFiles entries. listFiles reports the PR's
+  // net (base...head) diff, so a repo config renamed in any earlier commit of
+  // the PR still surfaces as status 'renamed' with previous_filename.
   function getChangedRepoConfigName (files, owner) {
     const pattern = Settings.REPO_PATTERN
+    const toSlug = (file) => file.match(/([^/]+)\.yml$/)[1]
 
-    const modifiedFiles = files.filter((s) => pattern.test(s))
-
-    return modifiedFiles.map((modifiedFile) => ({
-      repo: modifiedFile.match(/([^/]+)\.yml$/)[1],
-      owner
-    }))
+    return files
+      .map((f) => (typeof f === 'string' ? { filename: f } : f))
+      .filter((f) => pattern.test(f.filename))
+      .map((f) => {
+        const change = { repo: toSlug(f.filename), owner }
+        if (f.status === 'renamed' && f.previous_filename && pattern.test(f.previous_filename)) {
+          change.previousRepo = toSlug(f.previous_filename)
+          change.fileRenamed = true
+        }
+        return change
+      })
   }
 
   function getChangedSubOrgConfigName (files) {
@@ -862,7 +871,7 @@ module.exports = (robot, { getRouter }, Settings = require('./lib/settings')) =>
     const files = changes.map(f => { return f.filename })
 
     const settingsModified = files.includes(Settings.FILE_PATH)
-    const repoChanges = getChangedRepoConfigName(files, context.repo().owner)
+    const repoChanges = getChangedRepoConfigName(changes, context.repo().owner)
     const subOrgChanges = getChangedSubOrgConfigName(files)
 
     if (settingsModified) {

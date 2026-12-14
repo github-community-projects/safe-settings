@@ -169,5 +169,29 @@ describe('validator check run handlers', () => {
       expect(syncSelectedRepos).toHaveBeenCalledTimes(1)
       expect(syncSelectedRepos.mock.calls[0][2]).toEqual([{ repo: 'my-repo', owner: 'test-org' }])
     })
+
+    // listFiles is the PR's net diff, so a rename in an earlier commit stays
+    // visible (status 'renamed') even after later commits edit the new file.
+    it('marks repo config files renamed in the PR', async () => {
+      const syncSelectedRepos = jest.spyOn(Settings, 'syncSelectedRepos').mockResolvedValue()
+      github.paginate.mockImplementation(async (method) => {
+        if (method === github.rest.pulls.listFiles) {
+          return [
+            { filename: `${env.CONFIG_PATH}/repos/new-repo.yml`, status: 'renamed', previous_filename: `${env.CONFIG_PATH}/repos/old-repo.yml`, changes: 4 },
+            { filename: `${env.CONFIG_PATH}/repos/other.yml`, status: 'modified' },
+            { filename: `${env.CONFIG_PATH}/repos/moved-in.yml`, status: 'renamed', previous_filename: 'docs/moved-in.yml' }
+          ]
+        }
+        return []
+      })
+
+      await receive('check_run.created', run({ id: 1, slug: 'safe-settings' }))
+
+      expect(syncSelectedRepos.mock.calls[0][2]).toEqual([
+        { repo: 'new-repo', owner: 'test-org', previousRepo: 'old-repo', fileRenamed: true },
+        { repo: 'other', owner: 'test-org' },
+        { repo: 'moved-in', owner: 'test-org' }
+      ])
+    })
   })
 })
