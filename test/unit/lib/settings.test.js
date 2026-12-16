@@ -1622,6 +1622,56 @@ repository:
     })
   })
 
+  describe('updateRepos child plugin order', () => {
+    const Archive = require('../../../lib/plugins/archive')
+    const savedRepositoryPlugin = Settings.PLUGINS.repository
+
+    afterEach(() => {
+      Settings.PLUGINS.repository = savedRepositoryPlugin
+      jest.restoreAllMocks()
+    })
+
+    async function syncOrder (config) {
+      const order = []
+      const pluginFor = section => jest.fn().mockImplementation(function () {
+        this.hasChanges = false
+        this.sync = async () => {
+          order.push(`${section} start`)
+          await new Promise(resolve => setImmediate(resolve))
+          order.push(`${section} done`)
+          return []
+        }
+      })
+      Settings.PLUGINS.repository = jest.fn().mockImplementation(() => ({
+        sync: jest.fn().mockResolvedValue([]), renamed: false, created: false
+      }))
+      jest.spyOn(Archive.prototype, 'getState').mockResolvedValue({ isArchived: false, shouldArchive: false, shouldUnarchive: false })
+
+      const settings = createSettings(config)
+      settings.subOrgConfigs = {}
+      settings.repoConfigs = {}
+      settings.subOrgConfigMap = null
+      jest.spyOn(settings, 'childPluginsList').mockReturnValue([
+        [pluginFor('branches'), [{ name: 'main' }], 'branches'],
+        [pluginFor('teams'), [{ name: 'core', permission: 'push' }], 'teams'],
+        [pluginFor('collaborators'), [{ username: 'octocat', permission: 'push' }], 'collaborators']
+      ])
+      jest.spyOn(settings, 'maybeReevaluateSuborg').mockResolvedValue(undefined)
+      await settings.updateRepos({ owner: 'o', repo: 'r' }, false)
+      return order
+    }
+
+    it.each([
+      ['without repository config', {}],
+      ['with repository config', { repository: { name: 'r' } }]
+    ])('syncs teams and collaborators before branches %s', async (_, config) => {
+      const order = await syncOrder(config)
+
+      expect(order.indexOf('branches start')).toBeGreaterThan(order.indexOf('teams done'))
+      expect(order.indexOf('branches start')).toBeGreaterThan(order.indexOf('collaborators done'))
+    })
+  })
+
   describe('getReposRemovedFromSubOrgTargeting', () => {
     let settings
 
