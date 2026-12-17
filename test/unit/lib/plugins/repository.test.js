@@ -54,6 +54,20 @@ describe('Repository', () => {
       })
     })
 
+    it('reconciles allow_forking when it is the only difference', () => {
+      github.rest.repos.get.mockResolvedValueOnce({ data: { name: 'test', topics: [], allow_forking: true } })
+      const plugin = configure({ allow_forking: false })
+      return plugin.sync().then(() => {
+        expect(github.rest.repos.update).toHaveBeenCalledWith({
+          owner: 'bkeepers',
+          repo: 'test',
+          name: 'test',
+          allow_forking: false,
+          mediaType: { previews: ['nebula-preview'] }
+        })
+      })
+    })
+
     it('does not update a repository whose only difference is has_downloads', () => {
       // GitHub retired repository Downloads and always returns has_downloads: false,
       // so a config asking for true never matches.
