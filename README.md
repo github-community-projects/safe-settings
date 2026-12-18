@@ -311,43 +311,40 @@ A sample of `deployment-settings` file is found [here](docs/sample-settings/samp
 
 ### Comparing configuration layers
 
-`layervalidators` are deployment-only scripts for policies that compare the
-organization, sub-organization, and repository values before they are merged.
-Each configured plugin section is checked once per repository, and sections
-missing from all three layers are skipped. The validator receives deep copies
-of those section values as `layers.org`, `layers.suborg`, and `layers.repo`;
-it cannot mutate the configuration that safe-settings applies.
-
-The script signature is `new Function('layers', 'context', 'githubContext', script)`.
-`context` contains `repoName` and `glob(pattern, input)`. Return `true` to pass,
-`false` to fail with the configured `error`, or a non-empty array of strings to
-fail with those messages. An empty array passes. Compile failures are reported
-through the same validator compile-error path as the existing validators.
-Keep these scripts in the trusted deployment settings file, not repository
-settings.
-
-For example, compare the enforcement of same-named rulesets between each
-adjacent layer:
+`configvalidators` and `overridevalidators` work on merged settings, so they cannot tell which layer a value came from. `layervalidators` receive the organization, sub-organization and repository values of a plugin section before they are merged, so a rule can compare any two layers, for example to stop a repository from weakening what its sub-organization sets.
 
 ```yaml
 layervalidators:
-  rulesets:
+  - plugin: rulesets
     error: A lower layer weakens a ruleset from an upper layer.
     script: |
       const rank = { disabled: 0, evaluate: 1, active: 2 }
       const errors = []
       for (const [upperName, lowerName] of [['org', 'suborg'], ['suborg', 'repo']]) {
-        const upperRulesets = layers[upperName] || []
         const lowerRulesets = layers[lowerName] || []
-        for (const upper of upperRulesets) {
+        for (const upper of layers[upperName] || []) {
           const lower = lowerRulesets.find(rule => rule.name === upper.name)
           if (lower && rank[lower.enforcement] < rank[upper.enforcement]) {
             errors.push(`${lowerName} weakens ruleset "${upper.name}"`)
           }
         }
       }
-      return errors.length ? errors : true
+      return errors
 ```
+
+The script can access three variables:
+
+- `layers`: copies of the section as written in each layer, as `layers.org`, `layers.suborg` and `layers.repo`. A layer is `undefined` when it does not define the section or when `disable_plugins` removes it. Changing a copy does not change what is applied.
+- `context`: `context.repoName` and `context.glob(pattern, input)`, which matches the way `suborgrepos` patterns do.
+- `githubContext`: the same GitHub client the other validators receive.
+
+Return `true` or an empty list to pass. Return a list of messages to fail with those messages, or anything else to fail with `error`.
+
+A validator runs for each repository, before any of that repository's settings are applied, and is skipped when no layer defines the section. A plugin can have more than one validator.
+
+Rulesets of a sub-organization that uses `ruleset_scope: org` are applied to the organization before any repository is processed. A `rulesets` validator therefore also runs once for each such sub-organization, with `layers.repo` and `context.repoName` undefined. If it fails, no organization rulesets are synced in that run.
+
+`layervalidators` are read only from the deployment settings file. Entries in the admin repo's `settings.yml` are ignored.
 
 ### Configuration schemas
 

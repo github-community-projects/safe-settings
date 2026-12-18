@@ -39,25 +39,24 @@ overridevalidators:
     script: |
       return true
 
-# Compare values from org, suborg, and repo layers before they are merged.
-# These scripts are read from this deployment settings file only.
+# layervalidators (optional) compare the org, suborg and repo values of a
+# plugin section before they are merged. They are read from this file only.
 # layervalidators:
-#   rulesets:
+#   - plugin: rulesets
 #     error: A lower layer weakens a ruleset from an upper layer.
 #     script: |
 #       const rank = { disabled: 0, evaluate: 1, active: 2 }
 #       const errors = []
 #       for (const [upperName, lowerName] of [['org', 'suborg'], ['suborg', 'repo']]) {
-#         const upperRulesets = layers[upperName] || []
 #         const lowerRulesets = layers[lowerName] || []
-#         for (const upper of upperRulesets) {
+#         for (const upper of layers[upperName] || []) {
 #           const lower = lowerRulesets.find(rule => rule.name === upper.name)
 #           if (lower && rank[lower.enforcement] < rank[upper.enforcement]) {
 #             errors.push(`${lowerName} weakens ruleset "${upper.name}"`)
 #           }
 #         }
 #       }
-#       return errors.length ? errors : true
+#       return errors
 
 # disable_plugins (optional) — disable safe-settings plugins at the deployment layer.
 # Each entry is either a plugin name (shorthand for target: all) or { plugin, target }.
