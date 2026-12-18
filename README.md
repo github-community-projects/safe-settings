@@ -431,13 +431,25 @@ Refer to [Status checks](docs/status-checks.md).
 ### Performance
 When there are 1000s of repos to be managed -- and there is a global settings change -- safe-settings will have to work efficiently and only make the necessary API calls.
 
-The app also has to complete the work within an hour: the lifetime of the GitHub app token.
+The app should also complete the work within about an hour. GitHub App installation tokens expire after an hour; Probot's Octokit client caches each token for 59 minutes and fetches a new one automatically on the next request, but syncs that run longer than an hour carry more operational risk (see [Large organizations](#large-organizations)).
 
 To address these constraints the following design decisions have been implemented:
 1. `Probot` automatically handles `rate` and `abuse` limits.
 2. Instead of loading all the repo contents from `.github/repos/*`, it will selectively load the specific repo file based on which `repo` settings has changed, or a subset of the repo files associated with `suborg` settings that has changed. The only time all the repo files will be loaded is if there is a `global` settings file change.
 3. The PR check will only provide a summary of errors and changes. (Providing the details of changes for 1000s of repos will error out.)
 4. To ensure it handles updates to GitHub intelligently, it will compare the changes with the settings in GitHub, and  will call the API only if there are `real` changes.
+
+#### Write throttling
+Probot's Octokit throttling allows about one write request (`POST`, `PATCH`, `PUT`, `DELETE`) per second for each installation (org) in each process. Different orgs are throttled independently, so one pod can write to several orgs at once. Without `REDIS_URL`, each pod has its own limit; with Redis, the limit is shared by all pods.
+
+As a result, sync time is driven mostly by the number of writes, not by CPU. A change that needs one write per repo takes at least about 50 minutes for 3,000 repos. Scheduled full syncs (`CRON`) process installations one after another, so their duration is roughly the sum of each org's write time.
+
+#### Large organizations
+`repository:` settings in `.github/settings.yml` apply to every repo in the org. In an org with thousands of repos, one change can therefore take more than an hour. Sync progress is held in memory, so a pod restart, deployment, or autoscaler scale-down during the run stops it partway through, with no automatic resume.
+
+For orgs with more than about 3,000 repos, avoid `repository:` entries in `.github/settings.yml`. Put them in suborg (`.github/suborgs/*.yml`) or repo (`.github/repos/*.yml`) files instead, so each change touches fewer repos. If org-wide repository settings are unavoidable, apply them during a maintenance window, prevent pods from being scaled down while the sync runs, and check the results afterward.
+
+For Kubernetes replica counts, autoscaling, resources and probes, see [Scaling and resources](docs/deploy.md#scaling-and-resources).
 
 #### Comparing changes with GitHub
 To determine if there are `real` changes, the code will generate a detailed list of `additions`, `modifications`, and `deletions` compared to the settings in GitHub:
@@ -564,6 +576,8 @@ Here is a screenshot of what the users will see in the `checkrun` page:
 
 ### Error handling
 The app creates a `Check` at the end of its processing to indicate if there were any errors. The `Check` is called `safe-settings` and corresponds to the latest commit on the `default` branch of the `admin` repo.
+
+If you change the app code, follow [Error handling in app code](.github/CONTRIBUTING.md#error-handling-in-app-code). An error that nothing catches crashes the process and stops every sync running on that pod.
 
 Here is an example of a `checkrun` result:
 <p>
