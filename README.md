@@ -309,6 +309,46 @@ overridevalidators:
 
 A sample of `deployment-settings` file is found [here](docs/sample-settings/sample-deployment-settings.yml).
 
+### Comparing configuration layers
+
+`layervalidators` are deployment-only scripts for policies that compare the
+organization, sub-organization, and repository values before they are merged.
+Each configured plugin section is checked once per repository, and sections
+missing from all three layers are skipped. The validator receives deep copies
+of those section values as `layers.org`, `layers.suborg`, and `layers.repo`;
+it cannot mutate the configuration that safe-settings applies.
+
+The script signature is `new Function('layers', 'context', 'githubContext', script)`.
+`context` contains `repoName` and `glob(pattern, input)`. Return `true` to pass,
+`false` to fail with the configured `error`, or a non-empty array of strings to
+fail with those messages. An empty array passes. Compile failures are reported
+through the same validator compile-error path as the existing validators.
+Keep these scripts in the trusted deployment settings file, not repository
+settings.
+
+For example, compare the enforcement of same-named rulesets between each
+adjacent layer:
+
+```yaml
+layervalidators:
+  rulesets:
+    error: A lower layer weakens a ruleset from an upper layer.
+    script: |
+      const rank = { disabled: 0, evaluate: 1, active: 2 }
+      const errors = []
+      for (const [upperName, lowerName] of [['org', 'suborg'], ['suborg', 'repo']]) {
+        const upperRulesets = layers[upperName] || []
+        const lowerRulesets = layers[lowerName] || []
+        for (const upper of upperRulesets) {
+          const lower = lowerRulesets.find(rule => rule.name === upper.name)
+          if (lower && rank[lower.enforcement] < rank[upper.enforcement]) {
+            errors.push(`${lowerName} weakens ruleset "${upper.name}"`)
+          }
+        }
+      }
+      return errors.length ? errors : true
+```
+
 ### Configuration schemas
 
 The JSON schemas in `schema/dereferenced/` support editor validation of org,

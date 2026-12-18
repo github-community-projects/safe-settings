@@ -825,6 +825,128 @@ repository:
   })
 
   // ────────────────────────────────────────────────────────────────────────
+  // layervalidators
+  // ────────────────────────────────────────────────────────────────────────
+  describe('layervalidators', () => {
+    const DeploymentConfig = require('../../../lib/deploymentConfig')
+    let hadDeploymentLayerValidators
+    let savedDeploymentLayerValidators
+
+    beforeEach(() => {
+      hadDeploymentLayerValidators = Object.prototype.hasOwnProperty.call(DeploymentConfig.config, 'layervalidators')
+      savedDeploymentLayerValidators = DeploymentConfig.config.layervalidators
+      delete DeploymentConfig.config.layervalidators
+    })
+
+    afterEach(() => {
+      if (hadDeploymentLayerValidators) {
+        DeploymentConfig.config.layervalidators = savedDeploymentLayerValidators
+      } else {
+        delete DeploymentConfig.config.layervalidators
+      }
+    })
+
+    it('passes cloned layer configs, repository context, and glob helper to the validator', () => {
+      DeploymentConfig.config.layervalidators = {
+        rulesets: {
+          error: 'Layer validator failed',
+          script: `
+            if (layers.org?.[0]?.name !== 'org' ||
+                layers.suborg?.[0]?.name !== 'suborg' ||
+                layers.repo?.[0]?.name !== 'repo') return false
+            if (context.repoName !== 'foo' || !context.glob('foo*', context.repoName)) return false
+            layers.repo[0].name = 'changed'
+            return true
+          `
+        }
+      }
+      const settings = createSettings({ rulesets: [{ name: 'org' }] })
+      settings.subOrgConfigs = { foo: { rulesets: [{ name: 'suborg' }] } }
+      settings.repoConfigs = { 'foo.yml': { rulesets: [{ name: 'repo' }] } }
+
+      expect(() => settings.childPluginsList({ repo: 'foo' })).not.toThrow()
+      expect(settings.repoConfigs['foo.yml'].rulesets[0].name).toBe('repo')
+    })
+
+    it('fails with the configured error when the script returns false', () => {
+      DeploymentConfig.config.layervalidators = {
+        labels: { error: 'Policy rejected', script: 'return false' }
+      }
+      const settings = createSettings({ labels: { include: [{ name: 'bug' }] } })
+      settings.repoConfigs = {}
+
+      expect(() => settings.childPluginsList({ repo: 'foo' })).toThrow('Policy rejected')
+    })
+
+    it('fails with all returned messages when the script returns a non-empty array', () => {
+      DeploymentConfig.config.layervalidators = {
+        labels: { error: 'Policy rejected', script: "return ['first issue', 'second issue']" }
+      }
+      const settings = createSettings({ labels: { include: [{ name: 'bug' }] } })
+      settings.repoConfigs = {}
+
+      expect(() => settings.childPluginsList({ repo: 'foo' })).toThrow('first issue\nsecond issue')
+    })
+
+    it('passes when the script returns an empty error array', () => {
+      DeploymentConfig.config.layervalidators = {
+        labels: { error: 'Policy rejected', script: 'return []' }
+      }
+      const settings = createSettings({ labels: { include: [{ name: 'bug' }] } })
+      settings.repoConfigs = {}
+
+      expect(() => settings.childPluginsList({ repo: 'foo' })).not.toThrow()
+    })
+
+    it('runs for an entry present only in the repo layer', () => {
+      DeploymentConfig.config.layervalidators = {
+        rulesets: {
+          error: 'Repo layer was not visible',
+          script: "return layers.org === undefined && layers.suborg === undefined && layers.repo?.[0]?.name === 'repo-only'"
+        }
+      }
+      const settings = createSettings({})
+      settings.subOrgConfigs = {}
+      settings.repoConfigs = { 'foo.yml': { rulesets: [{ name: 'repo-only' }] } }
+
+      expect(() => settings.childPluginsList({ repo: 'foo' })).not.toThrow()
+    })
+
+    it('skips validation when no layer defines the section', () => {
+      DeploymentConfig.config.layervalidators = {
+        rulesets: { error: 'Should not run', script: 'return false' }
+      }
+      const settings = createSettings({})
+      settings.subOrgConfigs = {}
+      settings.repoConfigs = {}
+
+      expect(() => settings.childPluginsList({ repo: 'foo' })).not.toThrow()
+    })
+
+    it('reports scripts that fail to compile through the existing validator error path', () => {
+      DeploymentConfig.config.layervalidators = {
+        rulesets: { error: 'Policy rejected', script: 'return (' }
+      }
+      const settings = createSettings({})
+
+      expect(settings.validatorCompileErrors[0]).toMatch(/Invalid layervalidator script for plugin 'rulesets'/)
+      expect(() => settings.checkValidatorsCompiled()).toThrow('validator script(s) failed to compile')
+    })
+
+    it('ignores layervalidators supplied in runtime configuration', () => {
+      const settings = createSettings({
+        layervalidators: {
+          rulesets: { error: 'Must not run', script: 'return false' }
+        },
+        rulesets: [{ name: 'runtime-config' }]
+      })
+      settings.repoConfigs = {}
+
+      expect(() => settings.childPluginsList({ repo: 'foo' })).not.toThrow()
+    })
+  })
+
+  // ────────────────────────────────────────────────────────────────────────
   // disable_plugins
   // ────────────────────────────────────────────────────────────────────────
   describe('disable_plugins', () => {
