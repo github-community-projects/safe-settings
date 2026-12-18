@@ -235,7 +235,7 @@ Leave CPU unlimited, or set the limit to at least `1`. A tight CPU limit slows s
 
 >[!important]
 >
->With Probot 14, any image that doesn't set HOST=0.0.0.0 (as (Dockerfile)[./Dockerfile] does) listens on localhost only, and a liveness probe will restart the pod in a loop.
+>With Probot 14, any image that doesn't set HOST=0.0.0.0 (as [Dockerfile](../Dockerfile) does) listens on localhost only, and a liveness probe will restart the pod in a loop.
 
 **Deploys and node drains.** Rolling deploys, node drains and evictions also stop syncs in progress. To limit the impact:
 - Add a PodDisruptionBudget, for example through `extraObjects`.
