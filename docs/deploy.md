@@ -212,7 +212,7 @@ A HorizontalPodAutoscaler (HPA) is a poor fit for safe-settings:
 - A sync spends most of its time waiting on the write throttle and the network, so CPU stays low even while a pod is busy. CPU-based autoscaling can't tell a busy pod from an idle one, and may remove a pod in the middle of a sync.
 - Writes are throttled per org (see [Write throttling](../README.md#write-throttling)), so adding pods doesn't speed up one org's sync.
 
-If you must autoscale, scale on the number of syncs in progress rather than CPU. Also set a long `behavior.scaleDown.stabilizationWindowSeconds`, and set `terminationGracePeriodSeconds` longer than your longest sync. Safe-settings doesn't expose such a metric today; you would need to add one.
+If you must autoscale, scale on the number of syncs in progress rather than CPU. Safe-settings doesn't expose such a metric today; you would need to add one. A long `behavior.scaleDown.stabilizationWindowSeconds` can reduce scale-down churn, but `terminationGracePeriodSeconds` alone does not drain syncs: Kubernetes sends `SIGTERM` immediately. Implement a shutdown/draining mechanism before relying on a longer grace period to let in-progress syncs finish.
 
 **Run scheduled syncs on one replica.** Every replica that has `CRON` set runs a full sync on that schedule. Set `CRON` on a single-replica deployment only, for example a second release with `replicaCount: 1`, and leave it unset on the replicas that serve webhooks.
 
