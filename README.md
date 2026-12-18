@@ -1171,7 +1171,7 @@ It can be invoked two ways:
 
 | `source_type` | `source_value` | What is extracted | Output file |
 |---|---|---|---|
-| `repo` | repository name | All repo-level plugins (repository, labels, collaborators, teams, milestones, branches, autolinks, custom_properties, variables, environments, repo rulesets) | `repos/<repo>.yml` |
+| `repo` | repository name | All repo-level plugins (repository, labels, collaborators, teams, milestones, branches, autolinks, custom_properties, variables, Actions permissions, environments, repo rulesets) | `repos/<repo>.yml` |
 | `org` | org login | Org-level rulesets and custom repository roles only | `settings.yml` |
 | `custom-property` | `name=value` (e.g. `Team=backend`) | Repo-level settings **common to all repos** carrying that custom property value (intersection) | `suborgs/<name>_<value>.yml` |
 
