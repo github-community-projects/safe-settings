@@ -923,6 +923,83 @@ repository:
       expect(() => settings.childPluginsList({ repo: 'foo' })).not.toThrow()
     })
 
+    it('validates before syncing organization rulesets and reuses the result per repo', async () => {
+      DeploymentConfig.config.layervalidators = {
+        rulesets: {
+          error: 'Policy rejected',
+          script: 'githubContext.layerValidatorCalls = (githubContext.layerValidatorCalls || 0) + 1; return true'
+        }
+      }
+      const settings = createSettings({ restrictedRepos: {}, rulesets: [{ name: 'org' }] })
+      settings.subOrgConfigs = {}
+      settings.repoConfigs = { 'foo.yml': { rulesets: [{ name: 'repo' }] } }
+      stubContext.octokit.paginate.mockResolvedValue([{ owner: { login: 'test' }, name: 'foo' }])
+      const orgRulesets = jest.spyOn(settings, 'syncOrgLevelRulesets').mockResolvedValue()
+      settings.eachRepositoryRepos = jest.fn().mockResolvedValue([])
+
+      await settings.updateAll()
+      settings.childPluginsList({ repo: 'foo' })
+
+      expect(orgRulesets).toHaveBeenCalledTimes(1)
+      expect(stubContext.octokit.layerValidatorCalls).toBe(1)
+    })
+
+    it('does not sync organization rulesets when prevalidation rejects a layer', async () => {
+      DeploymentConfig.config.layervalidators = {
+        rulesets: { error: 'Policy rejected', script: 'return false' }
+      }
+      const settings = createSettings({ restrictedRepos: {}, rulesets: [{ name: 'org' }] })
+      settings.subOrgConfigs = {}
+      settings.repoConfigs = { 'foo.yml': { rulesets: [{ name: 'repo' }] } }
+      stubContext.octokit.paginate.mockResolvedValue([{ owner: { login: 'test' }, name: 'foo' }])
+      const orgRulesets = jest.spyOn(settings, 'syncOrgLevelRulesets').mockResolvedValue()
+
+      await expect(settings.updateAll()).rejects.toThrow('Policy rejected')
+
+      expect(orgRulesets).not.toHaveBeenCalled()
+    })
+
+    it('prevalidates selected repos before syncing organization rulesets', async () => {
+      const prevalidate = jest.spyOn(Settings.prototype, 'prevalidateLayerConfigs').mockRejectedValue(new Error('Policy rejected'))
+      const subOrgConfigs = jest.spyOn(Settings.prototype, 'getSubOrgConfigs').mockResolvedValue({})
+      const orgRulesets = jest.spyOn(Settings.prototype, 'syncOrgLevelRulesets').mockResolvedValue()
+      const handleResults = jest.spyOn(Settings.prototype, 'handleResults').mockResolvedValue()
+      const context = { ...stubContext, repo: () => mockRepo }
+
+      try {
+        await Settings.syncSelectedRepos(false, context, [{ repo: 'foo', owner: 'test' }], [], { restrictedRepos: {} }, 'main')
+
+        expect(prevalidate).toHaveBeenCalledWith(['foo'])
+        expect(orgRulesets).not.toHaveBeenCalled()
+        expect(handleResults).toHaveBeenCalled()
+      } finally {
+        prevalidate.mockRestore()
+        subOrgConfigs.mockRestore()
+        orgRulesets.mockRestore()
+        handleResults.mockRestore()
+      }
+    })
+
+    it('validates suborg rulesets before org-scope cleanup replaces them', () => {
+      DeploymentConfig.config.layervalidators = {
+        rulesets: {
+          error: 'Suborg rulesets were not visible',
+          script: "return layers.suborg?.[0]?.name === 'scoped'"
+        }
+      }
+      const settings = createSettings({})
+      settings.subOrgConfigs = {
+        foo: {
+          ruleset_scope: 'org',
+          suborgproperties: [{ division: 'engineering' }],
+          rulesets: [{ name: 'scoped' }]
+        }
+      }
+      settings.repoConfigs = {}
+
+      expect(() => settings.childPluginsList({ repo: 'foo' })).not.toThrow()
+    })
+
     it('reports scripts that fail to compile through the existing validator error path', () => {
       DeploymentConfig.config.layervalidators = {
         rulesets: { error: 'Policy rejected', script: 'return (' }
