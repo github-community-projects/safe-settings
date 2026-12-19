@@ -1035,15 +1035,6 @@ describe('Rulesets', () => {
       expect(plugin.rulesets[0].bypass_actors[0].name).toBeUndefined()
     })
 
-    it('leaves the entries it was given unresolved, because they are shared config', async () => {
-      github.rest.teams = { getByName: jest.fn().mockResolvedValue({ data: { id: 42 } }) }
-      const entries = [bypassRuleset({ name: 'my-team', actor_type: 'Team' })]
-
-      await configure(entries, 'org').resolveNamesToIds()
-
-      expect(entries[0].bypass_actors[0]).toEqual({ name: 'my-team', actor_type: 'Team', bypass_mode: 'always' })
-    })
-
     it('resolves a User bypass actor login to actor_id', async () => {
       github.request = jest.fn().mockResolvedValue({ data: { id: 7 } })
       const plugin = configure([bypassRuleset({ name: 'octocat', actor_type: 'User' })], 'org')

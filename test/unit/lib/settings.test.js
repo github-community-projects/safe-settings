@@ -869,6 +869,8 @@ repository:
 
       expect(validate(settings)).not.toThrow()
       expect(settings.repoConfigs['foo.yml'].rulesets[0].name).toBe('repo')
+      // The script's change is not visible to the next validation either.
+      expect(validate(settings)).not.toThrow()
     })
 
     it.each([
@@ -923,7 +925,37 @@ repository:
       expect(validate(settings)).not.toThrow()
     })
 
+    it('shows later repositories the layer as written after a plugin has normalized it', () => {
+      const settings = layered([{ plugin: 'labels', script: "return layers.suborg[0].color === '#ff0000'" }], {
+        suborg: { labels: [{ name: 'bug', color: '#ff0000' }] }
+      })
+      settings.subOrgConfigs.bar = { ...settings.subOrgConfigs.foo }
+
+      const [Labels, entries] = settings.childPluginsList({ repo: 'foo' }).find(([, , section]) => section === 'labels')
+      const plugin = new Labels(false, stubContext.octokit, { owner: 'test', repo: 'foo' }, entries, stubContext.log, [])
+
+      expect(plugin.entries[0].color).toBe('ff0000')
+      expect(() => settings.childPluginsList({ repo: 'bar' })).not.toThrow()
+    })
+
     describe('org-level rulesets', () => {
+      it('show repositories the org layer as written after the org-level sync has resolved names', async () => {
+        const named = { actor_type: 'Team', name: 'platform' }
+        const settings = layered([{ script: "return layers.org[0].bypass_actors[0].name === 'platform'" }], {
+          org: { rulesets: [{ name: 'org', bypass_actors: [named] }] }
+        })
+        settings.getSubOrgConfigMap = jest.fn().mockResolvedValue([])
+        jest.spyOn(Rulesets.prototype, 'sync').mockImplementation(async function () {
+          this.entries[0].bypass_actors[0].actor_id = 42
+          delete this.entries[0].bypass_actors[0].name
+        })
+
+        await settings.syncOrgLevelRulesets()
+
+        expect(named).toEqual({ actor_type: 'Team', actor_id: 42 })
+        expect(validate(settings)).not.toThrow()
+      })
+
       function orgScoped (script, suborg = {}) {
         const settings = layered([{ script }], { org: { rulesets: [{ name: 'org' }] } })
         settings.getSubOrgConfigMap = jest.fn().mockResolvedValue([{ name: 'frontend.yml', path: '.github/suborgs/frontend.yml' }])
