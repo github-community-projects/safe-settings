@@ -342,7 +342,7 @@ Return `true` or an empty list to pass. Return a list of messages to fail with t
 
 A validator runs for each repository, before any of that repository's settings are applied, and is skipped when no layer defines the section. A plugin can have more than one validator.
 
-Organization rulesets, including those of a sub-organization that uses `ruleset_scope: org`, are applied before any repository is processed. A `rulesets` validator therefore also runs before that step, with `context.repoName` and `layers.repo` undefined: once with only `layers.org`, and once for each such sub-organization. If any of these runs fails, no organization rulesets are synced in that run.
+Organization rulesets, including those of a sub-organization that uses `ruleset_scope: org`, are applied before any repository is processed. A `rulesets` validator therefore also runs before that step, with `context.repoName` and `layers.repo` undefined: once with only `layers.org`, and once for each such sub-organization. If any of these runs fails, the sync stops there: no organization rulesets are synced and no repositories are processed.
 
 `app_installations` and `custom_repository_roles` are also reconciled outside the per-repository step. A validator for either still fails the pull request check, but it does not stop that reconciliation in a sync.
 
