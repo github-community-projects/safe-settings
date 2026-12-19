@@ -924,11 +924,11 @@ repository:
     })
 
     describe('org-level rulesets', () => {
-      function orgScoped (script) {
+      function orgScoped (script, suborg = {}) {
         const settings = layered([{ script }], { org: { rulesets: [{ name: 'org' }] } })
         settings.getSubOrgConfigMap = jest.fn().mockResolvedValue([{ name: 'frontend.yml', path: '.github/suborgs/frontend.yml' }])
         settings.loadYaml = jest.fn().mockResolvedValue({
-          ruleset_scope: 'org', suborgproperties: [{ division: 'engineering' }], rulesets: [{ name: 'scoped' }]
+          ruleset_scope: 'org', suborgproperties: [{ division: 'engineering' }], rulesets: [{ name: 'scoped' }], ...suborg
         })
         return settings
       }
@@ -948,6 +948,19 @@ repository:
 
         await expect(settings.syncOrgLevelRulesets()).rejects.toThrow('Org-level rulesets rejected in the org config: Policy rejected')
         expect(sync).not.toHaveBeenCalled()
+      })
+
+      // The org-level sync still writes these rulesets, so skipping the
+      // validator would let a suborg file switch it off for itself.
+      it('are validated for a suborg that disables rulesets for itself, because they are still synced', async () => {
+        let synced
+        jest.spyOn(Rulesets.prototype, 'sync').mockImplementation(async function () { synced = this.entries.map(entry => entry.name) })
+        const disabled = { disable_plugins: [{ plugin: 'rulesets', target: 'self' }] }
+
+        await orgScoped('return true', disabled).syncOrgLevelRulesets()
+        expect(synced).toContain('scoped [frontend.yml]')
+
+        await expect(orgScoped('return layers.suborg === undefined', disabled).syncOrgLevelRulesets()).rejects.toThrow('rejected in frontend.yml')
       })
 
       it('stop the run before any repository is processed', async () => {
