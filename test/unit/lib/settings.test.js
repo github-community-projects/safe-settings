@@ -935,7 +935,7 @@ repository:
 
       it('are not synced when a validator rejects an org-scoped suborg', async () => {
         const sync = jest.spyOn(Rulesets.prototype, 'sync').mockResolvedValue([])
-        const settings = orgScoped('return false')
+        const settings = orgScoped('return layers.suborg === undefined')
 
         await settings.syncOrgLevelRulesets()
 
@@ -943,9 +943,20 @@ repository:
         expect(settings.errors[0].msg).toBe('Skipping org-level rulesets, frontend.yml was rejected: Policy rejected')
       })
 
+      it('are not synced when a validator rejects the org layer on its own', async () => {
+        const sync = jest.spyOn(Rulesets.prototype, 'sync').mockResolvedValue([])
+        const settings = layered([{ script: 'return false' }], { org: { rulesets: [{ name: 'org' }] } })
+        settings.getSubOrgConfigMap = jest.fn().mockResolvedValue([])
+
+        await settings.syncOrgLevelRulesets()
+
+        expect(sync).not.toHaveBeenCalled()
+        expect(settings.errors[0].msg).toBe('Skipping org-level rulesets, the org config was rejected: Policy rejected')
+      })
+
       it('are synced when the validator accepts the org and suborg layers', async () => {
         const sync = jest.spyOn(Rulesets.prototype, 'sync').mockResolvedValue([])
-        const settings = orgScoped("return layers.org[0].name === 'org' && layers.suborg[0].name === 'scoped' && layers.repo === undefined && context.repoName === undefined")
+        const settings = orgScoped("return layers.org[0].name === 'org' && [undefined, 'scoped'].includes(layers.suborg?.[0].name) && layers.repo === undefined && context.repoName === undefined")
 
         await settings.syncOrgLevelRulesets()
 
