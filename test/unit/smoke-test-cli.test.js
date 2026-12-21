@@ -34,4 +34,17 @@ describe('smoke test CLI preflight', () => {
     expect(result.status).toBe(1)
     expect(result.stderr).toMatch(message)
   })
+
+  it('skips --teardown-only without authenticating when no run was interrupted', () => {
+    const result = spawnSync(process.execPath, ['smoke-test.js', '--teardown-only'], {
+      cwd: directory,
+      encoding: 'utf8',
+      timeout: 5000,
+      env: { SMOKE_STATE_FILE: path.join(directory, 'missing-state.json') }
+    })
+
+    expect(result.error).toBeUndefined()
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('No interrupted smoke run to clean up.')
+  })
 })

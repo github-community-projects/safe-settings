@@ -145,6 +145,30 @@ let entOctokit = null
 // Snapshot of each managed app's installation state, captured at the start of
 // Phase 17 and restored during teardown so shared apps are left untouched.
 const appInstallSnapshot = {}
+// Branches created by this run; teardown deletes them, closing their PRs.
+const createdBranches = new Map()
+
+// When SMOKE_STATE_FILE is set, fixture state is persisted so an interrupted
+// run (e.g. a cancelled workflow) can be cleaned up with --teardown-only.
+const STATE_FILE = process.env.SMOKE_STATE_FILE || ''
+
+function saveState () {
+  if (!STATE_FILE) return
+  const state = { appInstallSnapshot, branches: [...createdBranches.values()] }
+  fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), { mode: 0o600 })
+}
+
+function loadState () {
+  if (!STATE_FILE || !fs.existsSync(STATE_FILE)) return false
+  const state = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'))
+  Object.assign(appInstallSnapshot, state.appInstallSnapshot || {})
+  for (const b of state.branches || []) createdBranches.set(`${b.owner}/${b.repo}:${b.branch}`, b)
+  return true
+}
+
+function clearState () {
+  if (STATE_FILE) fs.rmSync(STATE_FILE, { force: true })
+}
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -168,6 +192,7 @@ function sleep (ms) { return new Promise(resolve => setTimeout(resolve, ms)) }
 async function poll (fn, { timeout = MAX_POLL_MS, interval = POLL_INTERVAL_MS, desc = 'condition' } = {}) {
   const start = Date.now()
   while (Date.now() - start < timeout) {
+    assertSafeSettingsRunning()
     const result = await fn()
     if (result) return result
     await sleep(interval)
@@ -292,6 +317,8 @@ async function createBranch (owner, repo, branchName) {
   const defaultBranch = await getDefaultBranch()
   const { data: ref } = await octokit.rest.git.getRef({ owner, repo, ref: `heads/${defaultBranch}` })
   await octokit.rest.git.createRef({ owner, repo, ref: `refs/heads/${branchName}`, sha: ref.object.sha })
+  createdBranches.set(`${owner}/${repo}:${branchName}`, { owner, repo, branch: branchName })
+  saveState()
 }
 
 async function deleteBranch (owner, repo, branch) {
@@ -413,7 +440,6 @@ async function deleteOrgRuleset (org, name) {
 
 async function waitForCheckRun (owner, repo, sha, { timeout = MAX_POLL_MS } = {}) {
   return poll(async () => {
-    assertSafeSettingsRunning()
     const { data } = await octokit.rest.checks.listForRef({ owner, repo, ref: sha })
     const cr = data.check_runs.find(c => c.name === 'Safe-setting validator')
     return (cr && cr.status === 'completed') ? cr : null
@@ -2625,6 +2651,13 @@ async function teardown () {
   logPhase('Phase 9: Teardown')
 
   stopSafeSettings()
+  // A crash was already reported; don't let it block cleanup.
+  ssUnexpectedExit = null
+
+  if (createdBranches.size > 0) {
+    log('Deleting smoke-test branches (closes any open PRs)...')
+    for (const { owner, repo, branch } of createdBranches.values()) await deleteBranch(owner, repo, branch)
+  }
 
   log('Deleting test repos...')
   try { await octokit.rest.repos.update({ owner: ORG, repo: 'demo-repo-service1', archived: false }) } catch { /* ok */ }
@@ -2632,16 +2665,25 @@ async function teardown () {
 
   // Restore app installations to their original state so shared enterprise
   // apps are left untouched by the smoke test.
-  if (entOctokit && Object.keys(appInstallSnapshot).length > 0) {
-    log('Restoring app installation repository selections...')
-    for (const [slug, snap] of Object.entries(appInstallSnapshot)) {
-      try {
-        if (snap.selection === 'all') {
-          await setInstallationSelection(snap.installationId, 'all')
-        } else if (snap.selection === 'selected' && snap.repos.length > 0) {
-          await setInstallationSelection(snap.installationId, 'selected', snap.repos)
+  let restoreFailed = false
+  if (Object.keys(appInstallSnapshot).length > 0) {
+    if (!entOctokit) {
+      restoreFailed = true
+      logFail('Cannot restore app installation selections: enterprise installation not available')
+    } else {
+      log('Restoring app installation repository selections...')
+      for (const [slug, snap] of Object.entries(appInstallSnapshot)) {
+        try {
+          if (snap.selection === 'all') {
+            await setInstallationSelection(snap.installationId, 'all')
+          } else if (snap.selection === 'selected' && snap.repos.length > 0) {
+            await setInstallationSelection(snap.installationId, 'selected', snap.repos)
+          }
+        } catch (e) {
+          restoreFailed = true
+          logFail(`Could not restore app '${slug}' installation: ${e.message}`)
         }
-      } catch (e) { log(`  Could not restore app '${slug}' installation: ${e.message}`) }
+      }
     }
   }
 
@@ -2678,6 +2720,8 @@ async function teardown () {
   await cleanDirectory(ORG, ADMIN_REPO, `${CONFIG_PATH}/repos`)
   await cleanDirectory(ORG, ADMIN_REPO, `${CONFIG_PATH}/suborgs`)
 
+  if (!restoreFailed) clearState()
+  else if (STATE_FILE) log(`Keeping ${STATE_FILE}; re-run with --teardown-only to retry restoring app selections`)
   log('Teardown complete')
 }
 
@@ -3043,6 +3087,7 @@ async function phase17AppInstallations () {
       selection: inst.repository_selection,
       repos: inst.repository_selection === 'selected' ? await listInstallationRepoNames(inst.id) : []
     }
+    saveState()
   }
 
   const primary = appInstallSnapshot[app]
@@ -4144,9 +4189,11 @@ async function main () {
   }
   const args = process.argv.slice(2)
   let phaseSpec
+  let teardownOnly = false
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]
     if (arg === '--interactive' || arg === 'interactive') continue
+    if (arg === '--teardown-only') { teardownOnly = true; continue }
     if (phaseSpec !== undefined) throw new Error(`Unexpected smoke-test argument: "${arg}"`)
     if (arg === '--phase') {
       phaseSpec = args[++i]
@@ -4158,6 +4205,11 @@ async function main () {
     } else {
       phaseSpec = arg
     }
+  }
+  if (teardownOnly && phaseSpec !== undefined) throw new Error('--teardown-only cannot be combined with a phase selection')
+  if (teardownOnly && !loadState()) {
+    log('No interrupted smoke run to clean up.')
+    return
   }
   const phaseRanges = phaseSpec === undefined ? null : parsePhaseRanges(phaseSpec)
 
@@ -4209,7 +4261,7 @@ async function main () {
     const valid = new Set(allPhases.map(phaseNumber).filter(n => n > 0))
     throw new Error(`No matching smoke-test phases for one or more requested ranges. Valid phase numbers: ${[...valid].join(', ')}`)
   }
-  if (phases.some(entry => [2, 3, 15].includes(phaseNumber(entry))) && !GH_TOKEN) {
+  if (!teardownOnly && phases.some(entry => [2, 3, 15].includes(phaseNumber(entry))) && !GH_TOKEN) {
     throw new Error('GH_TOKEN env var is required for drift tests (set to a fine-grained PAT)')
   }
 
@@ -4245,6 +4297,23 @@ async function main () {
     }
     if (!entOctokit) log(`\x1b[33m⚠ No enterprise installation found for '${GH_ENTERPRISE}' — Phase 17 will report a failure.\x1b[0m`)
   }
+
+  if (teardownOnly) {
+    log('Cleaning up an interrupted smoke run...')
+    await teardown()
+    process.exit(failCount > 0 ? 1 : 0)
+  }
+
+  // Runners signal cancelled steps with SIGINT/SIGTERM; stop the app so it
+  // does not outlive the run. Cleanup is left to --teardown-only.
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.once(signal, () => {
+      stopSafeSettings()
+      log(`Received ${signal}; exiting without teardown.${STATE_FILE ? ' Run with --teardown-only to restore the test org.' : ''}`)
+      process.exit(signal === 'SIGINT' ? 130 : 143)
+    })
+  }
+  saveState()
 
   console.log(`
 \x1b[36m╔══════════════════════════════════════╗

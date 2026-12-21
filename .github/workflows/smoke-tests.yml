@@ -40,17 +40,17 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      # SMOKE_NPM_WRAPPER is an optional command prefix for npm (for example,
+      # a registry-auth wrapper when running locally with act). Unset on hosted runners.
       - name: Install dependencies
         run: |
-          if [[ "${ACT:-}" == true ]]; then
-            gh cfs -- npm ci
-          else
-            npm ci
-          fi
+          read -ra wrapper <<< "${SMOKE_NPM_WRAPPER:-}"
+          "${wrapper[@]}" npm ci
       - name: Run smoke tests
-        env:
+        env: &smoke-env
           SMOKE_PHASE: ${{ inputs.phase }}
           SMOKE_VERBOSE: ${{ inputs.verbose && '1' || '' }}
+          SMOKE_STATE_FILE: ${{ runner.temp }}/smoke-state.json
           GH_ORG: ${{ secrets.GH_ORG }}
           APP_ID: ${{ secrets.APP_ID }}
           PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
@@ -78,11 +78,21 @@ jobs:
             args+=(--phase "$SMOKE_PHASE")
           fi
           # The smoke runner requires the file, but credentials stay in the step environment.
-          if [[ ! -e .env ]]; then
-            touch .env
+          touch .env
+          read -ra wrapper <<< "${SMOKE_NPM_WRAPPER:-}"
+          # exec so cancellation signals reach smoke-test.js, which stops Safe Settings.
+          exec "${wrapper[@]}" npm run smoke-test -- "${args[@]}"
+      # Cancelling stops the smoke runner before its own teardown. Restore the test
+      # org (including Phase 17 app selections) from the persisted state file
+      # while this job still holds the concurrency group.
+      - name: Restore test org after cancellation
+        if: cancelled()
+        env: *smoke-env
+        run: |
+          if [[ ! -f "$SMOKE_STATE_FILE" ]]; then
+            echo 'No interrupted smoke run to clean up.'
+            exit 0
           fi
-          if [[ "${ACT:-}" == true ]]; then
-            gh cfs -- npm run smoke-test -- "${args[@]}"
-          else
-            node smoke-test.js "${args[@]}"
-          fi
+          touch .env
+          read -ra wrapper <<< "${SMOKE_NPM_WRAPPER:-}"
+          "${wrapper[@]}" npm run smoke-test -- --teardown-only

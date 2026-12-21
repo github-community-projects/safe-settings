@@ -1096,8 +1096,15 @@ secrets: `GH_ORG`, `APP_ID`, `PRIVATE_KEY`, `WEBHOOK_SECRET`, and
 setup and teardown modify the admin repo and can delete existing smoke fixtures
 even when you select a single phase.
 
-To run the dispatch workflow locally with an up-to-date Nektos `act`, use Node 22, an
-authenticated `gh cfs` installation, and your local `.env` as the secrets file:
+If a run is cancelled, a final workflow step restores the test org, including
+any Phase 17 app installation selections, from state saved during the run.
+Locally, set `SMOKE_STATE_FILE` to a path to get the same protection: an
+interrupted run leaves its fixture state there, and
+`node smoke-test.js --teardown-only` cleans it up.
+
+To run the dispatch workflow locally with [Nektos `act`](https://nektosact.com)
+(v0.2.86 or later), put Node 22 on your `PATH` and use your local `.env` as
+the secrets file:
 
 ```bash
 act workflow_dispatch -W .github/workflows/smoke-tests.yml \
@@ -1105,9 +1112,11 @@ act workflow_dispatch -W .github/workflows/smoke-tests.yml \
   --secret-file .env --input phase=23
 ```
 
-This runs in a temporary workspace on the host so `gh cfs` can use your local
-authentication. Stop any Safe Settings process already using that app
-configuration or port 3000 before running.
+`-P ubuntu-latest=-self-hosted` runs the job directly on your machine in a
+temporary workspace instead of in a container. If your machine needs a wrapper
+command to reach the npm registry, pass it as a prefix with
+`--env SMOKE_NPM_WRAPPER='<command> --'`. Stop any Safe Settings process
+already using that app configuration or port 3000 before running.
 
 ### What it tests
 
