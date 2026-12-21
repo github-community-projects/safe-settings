@@ -539,7 +539,9 @@ function startSafeSettings () {
     while (Date.now() - start < SS_STARTUP_TIMEOUT_MS) {
       if (ssProcess !== proc) return false
       try {
-        const res = await fetch(`http://localhost:${SS_PORT}/ping`)
+        const res = await fetch(`http://localhost:${SS_PORT}/ping`, {
+          signal: AbortSignal.timeout(Math.max(1, SS_STARTUP_TIMEOUT_MS - (Date.now() - start)))
+        })
         if (res.ok) return true
       } catch { /* not listening yet */ }
       await sleep(1000)
