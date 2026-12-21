@@ -4141,11 +4141,23 @@ async function main () {
     throw new Error('Smoke tests require CRON unset to avoid syncing other installations')
   }
   const args = process.argv.slice(2)
-  const phaseFlag = args.indexOf('--phase')
-  const positional = args.find(arg => /^\d[\d,-]*$/.test(arg))
-  const phaseRanges = phaseFlag !== -1
-    ? parsePhaseRanges(args[phaseFlag + 1])
-    : positional === undefined ? null : parsePhaseRanges(positional)
+  let phaseSpec
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === '--interactive' || arg === 'interactive') continue
+    if (phaseSpec !== undefined) throw new Error(`Unexpected smoke-test argument: "${arg}"`)
+    if (arg === '--phase') {
+      phaseSpec = args[++i]
+      if (phaseSpec === undefined) throw new Error('--phase requires a phase number, list, or range')
+    } else if (arg.startsWith('--phase=')) {
+      phaseSpec = arg.slice('--phase='.length)
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unrecognized smoke-test argument: "${arg}"`)
+    } else {
+      phaseSpec = arg
+    }
+  }
+  const phaseRanges = phaseSpec === undefined ? null : parsePhaseRanges(phaseSpec)
 
   let installationId
   const allPhases = [
