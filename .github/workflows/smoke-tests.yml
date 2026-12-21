@@ -1,0 +1,88 @@
+name: Smoke Tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: Phase number, comma-separated list, or range (empty runs all phases)
+        type: string
+      interactive:
+        description: Interactive mode requires direct CLI use and is not supported in workflows
+        type: boolean
+        default: false
+      verbose:
+        description: Show live Safe Settings logs
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smoke-tests
+  cancel-in-progress: false
+
+jobs:
+  smoke-tests:
+    runs-on: ubuntu-latest
+    environment: smoke-tests
+    steps:
+      - name: Check interactive mode
+        if: inputs.interactive
+        run: |
+          echo '::error::Interactive mode requires a terminal. Run node smoke-test.js --interactive directly.'
+          exit 1
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        if: env.ACT != 'true'
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install dependencies
+        run: |
+          if [[ "${ACT:-}" == true ]]; then
+            gh cfs -- npm ci
+          else
+            npm ci
+          fi
+      - name: Run smoke tests
+        env:
+          SMOKE_PHASE: ${{ inputs.phase }}
+          SMOKE_VERBOSE: ${{ inputs.verbose && '1' || '' }}
+          GH_ORG: ${{ secrets.GH_ORG }}
+          APP_ID: ${{ secrets.APP_ID }}
+          PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
+          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+          WEBHOOK_PROXY_URL: ${{ secrets.WEBHOOK_PROXY_URL }}
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          ADMIN_REPO: ${{ secrets.ADMIN_REPO }}
+          CONFIG_PATH: ${{ secrets.CONFIG_PATH }}
+          GH_ENTERPRISE: ${{ secrets.GH_ENTERPRISE }}
+          SMOKE_APP_SLUGS: ${{ secrets.SMOKE_APP_SLUGS || secrets.SMOKE_APP_SLUG }}
+          SMOKE_NR_USER: ${{ secrets.SMOKE_NR_USER }}
+          SMOKE_NR_APP_SLUG: ${{ secrets.SMOKE_NR_APP_SLUG }}
+          LOG_LEVEL: ${{ secrets.LOG_LEVEL || 'info' }}
+          LOG_FORMAT: ${{ secrets.LOG_FORMAT || 'pretty' }}
+        run: |
+          for name in GH_ORG APP_ID PRIVATE_KEY WEBHOOK_SECRET WEBHOOK_PROXY_URL; do
+            if [[ -z "$(printenv "$name")" ]]; then
+              echo "::error::Missing required smoke-test secret: $name"
+              exit 1
+            fi
+          done
+
+          args=()
+          if [[ -n "$SMOKE_PHASE" ]]; then
+            args+=(--phase "$SMOKE_PHASE")
+          fi
+          # The smoke runner requires the file, but credentials stay in the step environment.
+          if [[ ! -e .env ]]; then
+            touch .env
+          fi
+          if [[ "${ACT:-}" == true ]]; then
+            gh cfs -- npm run smoke-test -- "${args[@]}"
+          else
+            node smoke-test.js "${args[@]}"
+          fi
