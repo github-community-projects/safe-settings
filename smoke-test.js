@@ -4313,6 +4313,9 @@ async function main () {
       process.exit(signal === 'SIGINT' ? 130 : 143)
     })
   }
+  if (STATE_FILE && fs.existsSync(STATE_FILE)) {
+    throw new Error(`Unfinished smoke-test state exists at ${STATE_FILE}; run with --teardown-only before starting another run`)
+  }
   saveState()
 
   console.log(`
