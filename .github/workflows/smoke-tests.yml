@@ -96,3 +96,10 @@ jobs:
           touch .env
           read -ra wrapper <<< "${SMOKE_NPM_WRAPPER:-}"
           "${wrapper[@]}" npm run smoke-test -- --teardown-only
+      - name: Preserve unfinished cleanup state
+        if: always() && env.ACT != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-cleanup-state
+          path: ${{ runner.temp }}/smoke-state.json
+          if-no-files-found: ignore
