@@ -4202,9 +4202,12 @@ async function main () {
       return phase === 0 || phaseRanges.some(([lo, hi]) => phase >= lo && phase <= hi)
     })
     : allPhases
-  if (phaseRanges && phases.length < 2) {
+  if (phaseRanges && phaseRanges.some(([lo, hi]) => !allPhases.some(entry => {
+    const n = phaseNumber(entry)
+    return n > 0 && n >= lo && n <= hi
+  }))) {
     const valid = new Set(allPhases.map(phaseNumber).filter(n => n > 0))
-    throw new Error(`No matching smoke-test phases. Valid phase numbers: ${[...valid].join(', ')}`)
+    throw new Error(`No matching smoke-test phases for one or more requested ranges. Valid phase numbers: ${[...valid].join(', ')}`)
   }
   if (phases.some(entry => [2, 3, 15].includes(phaseNumber(entry))) && !GH_TOKEN) {
     throw new Error('GH_TOKEN env var is required for drift tests (set to a fine-grained PAT)')
