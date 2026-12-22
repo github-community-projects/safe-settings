@@ -80,6 +80,21 @@ describe.each(files)('%s schema', file => {
     expect(validate({ rulesets: [validRuleset] })).toBe(true)
   })
 
+  it('accepts Actions policy settings and rejects invalid values', () => {
+    expect(validate({
+      actions: {
+        allowed_actions: 'selected',
+        sha_pinning_required: true,
+        allowed_actions_patterns: ['actions/checkout@*', '!untrusted/action@*'],
+        default_workflow_permissions: 'read',
+        can_approve_pull_request_reviews: false,
+        access_level: 'organization'
+      }
+    })).toBe(true)
+    expect(validate({ actions: { allowed_actions: 'unknown' } })).toBe(false)
+    expect(validate({ actions: { sha_pinning_required: 'yes' } })).toBe(false)
+  })
+
   it.each([
     ['missing name', { ...validRuleset, name: undefined }],
     ['missing enforcement', { ...validRuleset, enforcement: undefined }],

@@ -175,6 +175,19 @@ describe('SettingsGenerator extractors', () => {
     ])
   })
 
+  it('actions() extracts the current Actions policy through the plugin', async () => {
+    const generator = makeGenerator()
+    const current = {
+      allowed_actions: 'selected',
+      sha_pinning_required: true,
+      allowed_actions_patterns: ['actions/checkout@*']
+    }
+    generator.findExisting = jest.fn().mockResolvedValue(current)
+
+    expect(await generator.actions({ owner: 'my-org', repo: 'r' })).toBe(current)
+    expect(generator.findExisting).toHaveBeenCalledWith('actions', { owner: 'my-org', repo: 'r' })
+  })
+
   it('reformatBranchProtection flattens enabled wrappers', () => {
     const generator = makeGenerator()
     const out = generator.reformatBranchProtection({
