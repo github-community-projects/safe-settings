@@ -1013,7 +1013,7 @@ The repository includes an end-to-end smoke test script (`smoke-test.js`) that v
 The smoke test uses **two authentication methods**:
 
 - **GitHub App token** (via `APP_ID` + `PRIVATE_KEY`) — used for the majority of tests: creating configs, merging PRs, validating repos, teams, rulesets, custom properties, etc.
-- **Fine-grained PAT** (via `GH_TOKEN`) — used **only** in Phase 2 (team removal) and Phase 3 (rogue ruleset creation). These drift-remediation tests must appear as a human action because safe-settings ignores webhook events where `sender.type` is `Bot`.
+- **Fine-grained PAT** (via `GH_TOKEN`) — used in Phases 2 (team removal), 3 (rogue ruleset creation), and 15 (ruleset drift). These drift-remediation tests must appear as a human action because safe-settings ignores webhook events where `sender.type` is `Bot`.
 
 ### Configuration
 
@@ -1027,7 +1027,7 @@ Add the following to your `.env` file:
 | `WEBHOOK_PROXY_URL` | Smee.io proxy URL for webhooks | Yes |
 | `ADMIN_REPO` | Admin repo name (default: `admin`) | No |
 | `CONFIG_PATH` | Config path within admin repo (default: `.github`) | No |
-| `GH_TOKEN` | Fine-grained PAT with org admin + repo permissions | Yes |
+| `GH_TOKEN` | Fine-grained PAT with org admin + repo permissions | Phases 2, 3, and 15 |
 | `SMOKE_VERBOSE` | Set to `1` to show live safe-settings logs | No |
 
 ### Running
@@ -1079,6 +1079,44 @@ CRON= node smoke-test.js --phase 22
 npm run smoke-test:phase -- 1-3 interactive
 node smoke-test.js --phase 1-3 --interactive
 ```
+
+### Running from GitHub Actions
+
+Use **Actions → Smoke Tests → Run workflow**. Set `phase` to a number, list, or
+range (for example, `23`, `22,24`, or `22-24`), or leave it blank for the full
+suite. Enable `verbose` to stream app logs. For `--interactive`, run the
+script directly in a terminal; workflow runners cannot answer its prompts.
+
+Create a GitHub Actions environment named `smoke-tests` and configure its
+secrets: `GH_ORG`, `APP_ID`, `PRIVATE_KEY`, `WEBHOOK_SECRET`, and
+`WEBHOOK_PROXY_URL`. Add `GH_TOKEN` for drift phases. Optional secrets are
+`ADMIN_REPO`, `CONFIG_PATH`, `GH_ENTERPRISE`, `SMOKE_APP_SLUGS` (or
+`SMOKE_APP_SLUG`), `SMOKE_NR_USER`, `SMOKE_NR_APP_SLUG`, `LOG_LEVEL`, and
+`LOG_FORMAT`. Use a **dedicated test organization and admin repository**:
+setup and teardown modify the admin repo and can delete existing smoke fixtures
+even when you select a single phase.
+
+If a run is cancelled, a final workflow step restores the test org, including
+any Phase 17 app installation selections, from state saved during the run.
+Locally, set `SMOKE_STATE_FILE` to a path to get the same protection: an
+interrupted run leaves its fixture state there, and
+`node smoke-test.js --teardown-only` cleans it up.
+
+To run the dispatch workflow locally with [Nektos `act`](https://nektosact.com)
+(v0.2.86 or later), put Node 22 on your `PATH` and use your local `.env` as
+the secrets file:
+
+```bash
+act workflow_dispatch -W .github/workflows/smoke-tests.yml \
+  -P ubuntu-latest=-self-hosted --env-file /dev/null \
+  --secret-file .env --input phase=23
+```
+
+`-P ubuntu-latest=-self-hosted` runs the job directly on your machine in a
+temporary workspace instead of in a container. If your machine needs a wrapper
+command to reach the npm registry, pass it as a prefix with
+`--env SMOKE_NPM_WRAPPER='<command> --'`. Stop any Safe Settings process
+already using that app configuration or port 3000 before running.
 
 ### What it tests
 
