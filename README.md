@@ -164,6 +164,8 @@ The App listens to the following webhook events:
 
 - **repository.created**: If a repository is created in the org, the settings for the repo - the default settings for the org, overlaid with settings for the suborg that the repo belongs to, overlaid with the settings for that specific repo - is applied.
 
+- **repository.transferred**: If a repository is transferred into the org from another org or user account, the settings for the repo are applied the same way as for **repository.created**.
+
 - **branch_protection_rule**: If a branch protection rule is modified or deleted, `safe-settings` will `sync` the settings to prevent any unauthorized changes.
 
 - **repository.edited**: For e.g. If the default branch is renamed, or if topics change, `safe-settings` will `sync` the settings, to prevent any unauthorized changes.
@@ -431,13 +433,25 @@ Refer to [Status checks](docs/status-checks.md).
 ### Performance
 When there are 1000s of repos to be managed -- and there is a global settings change -- safe-settings will have to work efficiently and only make the necessary API calls.
 
-The app also has to complete the work within an hour: the lifetime of the GitHub app token.
+The app should also complete the work within about an hour. GitHub App installation tokens expire after an hour; Probot's Octokit client caches each token for 59 minutes and fetches a new one automatically on the next request, but syncs that run longer than an hour carry more operational risk (see [Large organizations](#large-organizations)).
 
 To address these constraints the following design decisions have been implemented:
 1. `Probot` automatically handles `rate` and `abuse` limits.
 2. Instead of loading all the repo contents from `.github/repos/*`, it will selectively load the specific repo file based on which `repo` settings has changed, or a subset of the repo files associated with `suborg` settings that has changed. The only time all the repo files will be loaded is if there is a `global` settings file change.
 3. The PR check will only provide a summary of errors and changes. (Providing the details of changes for 1000s of repos will error out.)
 4. To ensure it handles updates to GitHub intelligently, it will compare the changes with the settings in GitHub, and  will call the API only if there are `real` changes.
+
+#### Write throttling
+Probot's Octokit throttling allows about one write request (`POST`, `PATCH`, `PUT`, `DELETE`) per second for each installation (org) in each process. Different orgs are throttled independently, so one pod can write to several orgs at once. Without `REDIS_URL`, each pod has its own limit; with Redis, the limit is shared by all pods.
+
+As a result, sync time is driven mostly by the number of writes, not by CPU. A change that needs one write per repo takes at least about 50 minutes for 3,000 repos. Scheduled full syncs (`CRON`) process installations one after another, so their duration is roughly the sum of each org's write time.
+
+#### Large organizations
+`repository:` settings in `.github/settings.yml` apply to every repo in the org. In an org with thousands of repos, one change can therefore take more than an hour. Sync progress is held in memory, so a pod restart, deployment, or autoscaler scale-down during the run stops it partway through, with no automatic resume.
+
+For orgs with more than about 3,000 repos, avoid `repository:` entries in `.github/settings.yml`. Put them in suborg (`.github/suborgs/*.yml`) or repo (`.github/repos/*.yml`) files instead, so each change touches fewer repos. If org-wide repository settings are unavoidable, apply them during a maintenance window, prevent pods from being scaled down while the sync runs, and check the results afterward.
+
+For Kubernetes replica counts, autoscaling, resources and probes, see [Scaling and resources](docs/deploy.md#scaling-and-resources).
 
 #### Comparing changes with GitHub
 To determine if there are `real` changes, the code will generate a detailed list of `additions`, `modifications`, and `deletions` compared to the settings in GitHub:
@@ -564,6 +578,8 @@ Here is a screenshot of what the users will see in the `checkrun` page:
 
 ### Error handling
 The app creates a `Check` at the end of its processing to indicate if there were any errors. The `Check` is called `safe-settings` and corresponds to the latest commit on the `default` branch of the `admin` repo.
+
+If you change the app code, follow [Error handling in app code](.github/CONTRIBUTING.md#error-handling-in-app-code). An error that nothing catches crashes the process and stops every sync running on that pod.
 
 Here is an example of a `checkrun` result:
 <p>
@@ -1013,7 +1029,7 @@ The repository includes an end-to-end smoke test script (`smoke-test.js`) that v
 The smoke test uses **two authentication methods**:
 
 - **GitHub App token** (via `APP_ID` + `PRIVATE_KEY`) — used for the majority of tests: creating configs, merging PRs, validating repos, teams, rulesets, custom properties, etc.
-- **Fine-grained PAT** (via `GH_TOKEN`) — used **only** in Phase 2 (team removal) and Phase 3 (rogue ruleset creation). These drift-remediation tests must appear as a human action because safe-settings ignores webhook events where `sender.type` is `Bot`.
+- **Fine-grained PAT** (via `GH_TOKEN`) — used in Phases 2 (team removal), 3 (rogue ruleset creation), and 15 (ruleset drift). These drift-remediation tests must appear as a human action because safe-settings ignores webhook events where `sender.type` is `Bot`.
 
 ### Configuration
 
@@ -1027,7 +1043,7 @@ Add the following to your `.env` file:
 | `WEBHOOK_PROXY_URL` | Smee.io proxy URL for webhooks | Yes |
 | `ADMIN_REPO` | Admin repo name (default: `admin`) | No |
 | `CONFIG_PATH` | Config path within admin repo (default: `.github`) | No |
-| `GH_TOKEN` | Fine-grained PAT with org admin + repo permissions | Yes |
+| `GH_TOKEN` | Fine-grained PAT with org admin + repo permissions | Phases 2, 3, and 15 |
 | `SMOKE_VERBOSE` | Set to `1` to show live safe-settings logs | No |
 
 ### Running
@@ -1079,6 +1095,44 @@ CRON= node smoke-test.js --phase 22
 npm run smoke-test:phase -- 1-3 interactive
 node smoke-test.js --phase 1-3 --interactive
 ```
+
+### Running from GitHub Actions
+
+Use **Actions → Smoke Tests → Run workflow**. Set `phase` to a number, list, or
+range (for example, `23`, `22,24`, or `22-24`), or leave it blank for the full
+suite. Enable `verbose` to stream app logs. For `--interactive`, run the
+script directly in a terminal; workflow runners cannot answer its prompts.
+
+Create a GitHub Actions environment named `smoke-tests` and configure its
+secrets: `GH_ORG`, `APP_ID`, `PRIVATE_KEY`, `WEBHOOK_SECRET`, and
+`WEBHOOK_PROXY_URL`. Add `GH_TOKEN` for drift phases. Optional secrets are
+`ADMIN_REPO`, `CONFIG_PATH`, `GH_ENTERPRISE`, `SMOKE_APP_SLUGS` (or
+`SMOKE_APP_SLUG`), `SMOKE_NR_USER`, `SMOKE_NR_APP_SLUG`, `LOG_LEVEL`, and
+`LOG_FORMAT`. Use a **dedicated test organization and admin repository**:
+setup and teardown modify the admin repo and can delete existing smoke fixtures
+even when you select a single phase.
+
+If a run is cancelled, a final workflow step restores the test org, including
+any Phase 17 app installation selections, from state saved during the run.
+Locally, set `SMOKE_STATE_FILE` to a path to get the same protection: an
+interrupted run leaves its fixture state there, and
+`node smoke-test.js --teardown-only` cleans it up.
+
+To run the dispatch workflow locally with [Nektos `act`](https://nektosact.com)
+(v0.2.86 or later), put Node 22 on your `PATH` and use your local `.env` as
+the secrets file:
+
+```bash
+act workflow_dispatch -W .github/workflows/smoke-tests.yml \
+  -P ubuntu-latest=-self-hosted --env-file /dev/null \
+  --secret-file .env --input phase=23
+```
+
+`-P ubuntu-latest=-self-hosted` runs the job directly on your machine in a
+temporary workspace instead of in a container. If your machine needs a wrapper
+command to reach the npm registry, pass it as a prefix with
+`--env SMOKE_NPM_WRAPPER='<command> --'`. Stop any Safe Settings process
+already using that app configuration or port 3000 before running.
 
 ### What it tests
 
