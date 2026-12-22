@@ -26,6 +26,8 @@ jobs:
   smoke-tests:
     runs-on: ubuntu-latest
     environment: smoke-tests
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
       - name: Check interactive mode
         if: inputs.interactive
