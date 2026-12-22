@@ -4,7 +4,7 @@ describe('Collaborators', () => {
   let github
 
   function configure (config) {
-    const log = { debug: jest.fn(), info: jest.fn(), error: console.error }
+    const log = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: console.error }
     return new Collaborators(undefined, github, { owner: 'bkeepers', repo: 'test' }, config, log)
   }
 
@@ -24,6 +24,38 @@ describe('Collaborators', () => {
   })
 
   describe('sync', () => {
+    it('skips invitations without a login and syncs valid entries', async () => {
+      const plugin = configure([
+        { username: 'bkeepers', permission: 'admin' },
+        { username: 'invited-user', permission: 'push' }
+      ])
+
+      github.rest.repos.listCollaborators.mockResolvedValueOnce({
+        data: [{ login: 'bkeepers', permissions: { admin: true, push: true, pull: true } }]
+      })
+      github.rest.repos.listInvitations.mockResolvedValueOnce({
+        data: [
+          { id: 123, invitee: null, permissions: 'read' },
+          { id: 456, invitee: { login: 'Invited-User' }, permissions: 'read' }
+        ]
+      })
+
+      await plugin.sync()
+
+      expect(github.rest.repos.updateInvitation).toHaveBeenCalledTimes(1)
+      expect(github.rest.repos.updateInvitation).toHaveBeenCalledWith({
+        owner: 'bkeepers',
+        repo: 'test',
+        invitation_id: 456,
+        permissions: 'write'
+      })
+      expect(github.rest.repos.addCollaborator).not.toHaveBeenCalled()
+      expect(github.rest.repos.removeCollaborator).not.toHaveBeenCalled()
+      expect(github.rest.repos.deleteInvitation).not.toHaveBeenCalled()
+      expect(plugin.log.warn).toHaveBeenCalledTimes(1)
+      expect(plugin.log.warn).toHaveBeenCalledWith('Skipping invitation 123 for bkeepers/test: missing invitee login')
+    })
+
     it('syncs collaborators', () => {
       const plugin = configure([
         { username: 'bkeepers', permission: 'admin' },
