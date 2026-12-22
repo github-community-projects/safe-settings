@@ -825,6 +825,220 @@ repository:
   })
 
   // ────────────────────────────────────────────────────────────────────────
+  // layervalidators
+  // ────────────────────────────────────────────────────────────────────────
+  describe('layervalidators', () => {
+    const DeploymentConfig = require('../../../lib/deploymentConfig')
+    const Rulesets = require('../../../lib/plugins/rulesets')
+    let saved
+
+    beforeEach(() => {
+      saved = Object.getOwnPropertyDescriptor(DeploymentConfig.config, 'layervalidators')
+    })
+
+    afterEach(() => {
+      delete DeploymentConfig.config.layervalidators
+      if (saved) Object.defineProperty(DeploymentConfig.config, 'layervalidators', saved)
+      jest.restoreAllMocks()
+    })
+
+    // Builds a Settings whose deployment file holds the given layervalidators
+    // and whose three layers hold the given values for `repo`.
+    function layered (validators, { org = {}, suborg, repo } = {}) {
+      DeploymentConfig.config.layervalidators = validators.map(v => ({ plugin: 'rulesets', error: 'Policy rejected', ...v }))
+      const settings = createSettings(org)
+      settings.subOrgConfigs = suborg ? { foo: suborg } : {}
+      settings.repoConfigs = repo ? { 'foo.yml': repo } : {}
+      return settings
+    }
+    const validate = settings => () => settings.childPluginsList({ repo: 'foo' })
+
+    it('passes cloned layer values, the repository name and a glob helper', () => {
+      const settings = layered([{
+        script: `
+          if (layers.org[0].name !== 'org' || layers.suborg[0].name !== 'suborg' || layers.repo[0].name !== 'repo') return false
+          if (context.repoName !== 'foo' || !context.glob('fo*', context.repoName)) return false
+          layers.repo[0].name = 'changed'
+          return true
+        `
+      }], {
+        org: { rulesets: [{ name: 'org' }] },
+        suborg: { rulesets: [{ name: 'suborg' }] },
+        repo: { rulesets: [{ name: 'repo' }] }
+      })
+
+      expect(validate(settings)).not.toThrow()
+      expect(settings.repoConfigs['foo.yml'].rulesets[0].name).toBe('repo')
+      // The script's change is not visible to the next validation either.
+      expect(validate(settings)).not.toThrow()
+    })
+
+    it.each([
+      ['false', 'return false', 'Policy rejected'],
+      ['nothing', '', 'Policy rejected'],
+      ['a list of messages', "return ['first issue', 'second issue']", 'first issue\nsecond issue']
+    ])('rejects the repository when the script returns %s', (_, script, message) => {
+      expect(validate(layered([{ script }], { repo: { rulesets: [] } }))).toThrow(message)
+    })
+
+    it('names the plugin when a rejecting validator has no error message', () => {
+      expect(validate(layered([{ script: 'return false', error: undefined }], { repo: { rulesets: [] } })))
+        .toThrow('layervalidator for rulesets failed')
+    })
+
+    it('passes when the script returns an empty list', () => {
+      expect(validate(layered([{ script: 'return []' }], { repo: { rulesets: [] } }))).not.toThrow()
+    })
+
+    it('runs every validator registered for the same plugin', () => {
+      const settings = layered([{ script: 'return true' }, { script: 'return false', error: 'Second rejected' }], { repo: { rulesets: [] } })
+
+      expect(validate(settings)).toThrow('Second rejected')
+    })
+
+    it('leaves layers that do not define the section undefined', () => {
+      const settings = layered([{
+        script: "return layers.org === undefined && layers.suborg === undefined && layers.repo[0].name === 'repo-only'"
+      }], { repo: { rulesets: [{ name: 'repo-only' }] } })
+
+      expect(validate(settings)).not.toThrow()
+    })
+
+    it('does not run when no layer defines the section', () => {
+      expect(validate(layered([{ script: 'return false' }]))).not.toThrow()
+    })
+
+    it('hides a layer whose section is disabled by disable_plugins', () => {
+      const settings = layered([{ plugin: 'labels', script: 'return layers.repo === undefined && layers.org.length === 1' }], {
+        org: { labels: [{ name: 'bug' }] },
+        repo: { labels: [{ name: 'wontfix' }], disable_plugins: [{ plugin: 'labels', target: 'self' }] }
+      })
+
+      expect(validate(settings)).not.toThrow()
+    })
+
+    it('shows org-scoped suborg rulesets that are not merged into the repository', () => {
+      const settings = layered([{ script: "return layers.suborg[0].name === 'scoped'" }], {
+        suborg: { ruleset_scope: 'org', suborgproperties: [{ division: 'engineering' }], rulesets: [{ name: 'scoped' }] }
+      })
+
+      expect(validate(settings)).not.toThrow()
+    })
+
+    it('shows later repositories the layer as written after a plugin has normalized it', () => {
+      const settings = layered([{ plugin: 'labels', script: "return layers.suborg[0].color === '#ff0000'" }], {
+        suborg: { labels: [{ name: 'bug', color: '#ff0000' }] }
+      })
+      settings.subOrgConfigs.bar = { ...settings.subOrgConfigs.foo }
+
+      const [Labels, entries] = settings.childPluginsList({ repo: 'foo' }).find(([, , section]) => section === 'labels')
+      const plugin = new Labels(false, stubContext.octokit, { owner: 'test', repo: 'foo' }, entries, stubContext.log, [])
+
+      expect(plugin.entries[0].color).toBe('ff0000')
+      expect(() => settings.childPluginsList({ repo: 'bar' })).not.toThrow()
+    })
+
+    describe('org-level rulesets', () => {
+      it('show repositories the org layer as written after the org-level sync has resolved names', async () => {
+        const named = { actor_type: 'Team', name: 'platform' }
+        const settings = layered([{ script: "return layers.org[0].bypass_actors[0].name === 'platform'" }], {
+          org: { rulesets: [{ name: 'org', bypass_actors: [named] }] }
+        })
+        settings.getSubOrgConfigMap = jest.fn().mockResolvedValue([])
+        jest.spyOn(Rulesets.prototype, 'sync').mockImplementation(async function () {
+          this.entries[0].bypass_actors[0].actor_id = 42
+          delete this.entries[0].bypass_actors[0].name
+        })
+
+        await settings.syncOrgLevelRulesets()
+
+        expect(named).toEqual({ actor_type: 'Team', actor_id: 42 })
+        expect(validate(settings)).not.toThrow()
+      })
+
+      function orgScoped (script, suborg = {}) {
+        const settings = layered([{ script }], { org: { rulesets: [{ name: 'org' }] } })
+        settings.getSubOrgConfigMap = jest.fn().mockResolvedValue([{ name: 'frontend.yml', path: '.github/suborgs/frontend.yml' }])
+        settings.loadYaml = jest.fn().mockResolvedValue({
+          ruleset_scope: 'org', suborgproperties: [{ division: 'engineering' }], rulesets: [{ name: 'scoped' }], ...suborg
+        })
+        return settings
+      }
+
+      it('are not synced when a validator rejects an org-scoped suborg', async () => {
+        const sync = jest.spyOn(Rulesets.prototype, 'sync').mockResolvedValue([])
+        const settings = orgScoped('return layers.suborg === undefined')
+
+        await expect(settings.syncOrgLevelRulesets()).rejects.toThrow('Org-level rulesets rejected in frontend.yml: Policy rejected')
+        expect(sync).not.toHaveBeenCalled()
+      })
+
+      it('are not synced when a validator rejects the org layer on its own', async () => {
+        const sync = jest.spyOn(Rulesets.prototype, 'sync').mockResolvedValue([])
+        const settings = layered([{ script: 'return false' }], { org: { rulesets: [{ name: 'org' }] } })
+        settings.getSubOrgConfigMap = jest.fn().mockResolvedValue([])
+
+        await expect(settings.syncOrgLevelRulesets()).rejects.toThrow('Org-level rulesets rejected in the org config: Policy rejected')
+        expect(sync).not.toHaveBeenCalled()
+      })
+
+      // The org-level sync still writes these rulesets, so skipping the
+      // validator would let a suborg file switch it off for itself.
+      it('are validated for a suborg that disables rulesets for itself, because they are still synced', async () => {
+        let synced
+        jest.spyOn(Rulesets.prototype, 'sync').mockImplementation(async function () { synced = this.entries.map(entry => entry.name) })
+        const disabled = { disable_plugins: [{ plugin: 'rulesets', target: 'self' }] }
+
+        await orgScoped('return true', disabled).syncOrgLevelRulesets()
+        expect(synced).toContain('scoped [frontend.yml]')
+
+        await expect(orgScoped('return layers.suborg === undefined', disabled).syncOrgLevelRulesets()).rejects.toThrow('rejected in frontend.yml')
+      })
+
+      it('stop the run before any repository is processed', async () => {
+        const settings = orgScoped('return false')
+        const repos = jest.spyOn(settings, 'eachRepositoryRepos')
+
+        await expect(settings.updateAll()).rejects.toThrow('Org-level rulesets rejected')
+        expect(repos).not.toHaveBeenCalled()
+      })
+
+      it('are synced when the validator accepts the org and suborg layers', async () => {
+        const sync = jest.spyOn(Rulesets.prototype, 'sync').mockResolvedValue([])
+        const settings = orgScoped("return layers.org[0].name === 'org' && [undefined, 'scoped'].includes(layers.suborg?.[0].name) && layers.repo === undefined && context.repoName === undefined")
+
+        await settings.syncOrgLevelRulesets()
+
+        expect(sync).toHaveBeenCalledTimes(1)
+        expect(settings.errors).toEqual([])
+      })
+    })
+
+    it.each([
+      ['a script that does not compile', [{ plugin: 'rulesets', script: 'return (' }], /Invalid layervalidator script for plugin 'rulesets'/],
+      ['an entry without a plugin', [{ script: 'return true' }], /plugin and script must be strings/],
+      ['a non-list value', { rulesets: { script: 'return true' } }, /expected a list/]
+    ])('aborts the sync for %s', (_, validators, message) => {
+      DeploymentConfig.config.layervalidators = validators
+      const settings = createSettings({})
+
+      expect(settings.validatorCompileErrors[0]).toMatch(message)
+      expect(() => settings.checkValidatorsCompiled()).toThrow('validator script(s) failed to compile')
+    })
+
+    it('ignores layervalidators from the admin repo settings', () => {
+      delete DeploymentConfig.config.layervalidators
+      const settings = createSettings({
+        layervalidators: [{ plugin: 'rulesets', error: 'Must not run', script: 'return false' }],
+        rulesets: [{ name: 'runtime-config' }]
+      })
+      settings.repoConfigs = {}
+
+      expect(validate(settings)).not.toThrow()
+    })
+  })
+
+  // ────────────────────────────────────────────────────────────────────────
   // disable_plugins
   // ────────────────────────────────────────────────────────────────────────
   describe('disable_plugins', () => {

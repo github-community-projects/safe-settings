@@ -309,6 +309,45 @@ overridevalidators:
 
 A sample of `deployment-settings` file is found [here](docs/sample-settings/sample-deployment-settings.yml).
 
+### Comparing configuration layers
+
+`configvalidators` and `overridevalidators` work on merged settings, so they cannot tell which layer a value came from. `layervalidators` receive the organization, sub-organization and repository values of a plugin section before they are merged, so a rule can compare any two layers, for example to stop a repository from weakening what its sub-organization sets.
+
+```yaml
+layervalidators:
+  - plugin: rulesets
+    error: A lower layer weakens a ruleset from an upper layer.
+    script: |
+      const rank = { disabled: 0, evaluate: 1, active: 2 }
+      const errors = []
+      for (const [upperName, lowerName] of [['org', 'suborg'], ['suborg', 'repo']]) {
+        const lowerRulesets = layers[lowerName] || []
+        for (const upper of layers[upperName] || []) {
+          const lower = lowerRulesets.find(rule => rule.name === upper.name)
+          if (lower && rank[lower.enforcement] < rank[upper.enforcement]) {
+            errors.push(`${lowerName} weakens ruleset "${upper.name}"`)
+          }
+        }
+      }
+      return errors
+```
+
+The script can access three variables:
+
+- `layers`: copies of the section as written in each layer, as `layers.org`, `layers.suborg` and `layers.repo`. A layer is `undefined` when it does not define the section or when `disable_plugins` removes it. Changing a copy does not change what is applied.
+- `context`: `context.repoName` and `context.glob(pattern, input)`, which matches the way `suborgrepos` patterns do.
+- `githubContext`: the same GitHub client the other validators receive.
+
+Return `true` or an empty list to pass. Return a list of messages to fail with those messages, or anything else to fail with `error`.
+
+A validator runs for each repository, before any of that repository's settings are applied, and is skipped when no layer defines the section. A plugin can have more than one validator.
+
+Organization rulesets, including those of a sub-organization that uses `ruleset_scope: org`, are applied before any repository is processed. A `rulesets` validator therefore also runs before that step, with `context.repoName` and `layers.repo` undefined: once with only `layers.org`, and once for each such sub-organization. If any of these runs fails, the sync stops there: no organization rulesets are synced and no repositories are processed.
+
+`app_installations` and `custom_repository_roles` are also reconciled outside the per-repository step. A validator for either still fails the pull request check, but it does not stop that reconciliation in a sync.
+
+`layervalidators` are read only from the deployment settings file. Entries in the admin repo's `settings.yml` are ignored.
+
 ### Configuration schemas
 
 The JSON schemas in `schema/dereferenced/` support editor validation of org,
