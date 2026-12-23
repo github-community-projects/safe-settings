@@ -6,7 +6,7 @@
  * Usage:
  *   1. Ensure `.env` is configured with GH_ORG, APP_ID, PRIVATE_KEY, WEBHOOK_PROXY_URL, etc.
  *   2. Set GH_TOKEN env var to a fine-grained PAT with org admin + repo permissions.
- *      This is required for drift-remediation tests (Phases 2 & 3) so that
+ *      This is required for drift-remediation tests (Phases 2, 3 & 15) so that
  *      changes appear as a human (not Bot) and trigger safe-settings webhooks.
  *   3. Run: `node smoke-test.js`
  *      Add --interactive to pause after each phase for manual validation.
@@ -114,29 +114,19 @@ const INTERACTIVE = process.argv.includes('--interactive') || process.argv.slice
 //   --phase 1,2,3      → phases 1, 2, and 3
 //   --phase 1-3        → phases 1 through 3
 //   npm run smoke-test:phase -- 1-3 interactive
-const PHASE_ARG_IDX = process.argv.indexOf('--phase')
-const _parsePhaseSet = (raw) => {
-  if (!raw) return null
-  const nums = new Set()
-  for (const part of raw.split(',')) {
-    const range = part.match(/^(\d+)-(\d+)$/)
-    if (range) {
-      const lo = parseInt(range[1], 10)
-      const hi = parseInt(range[2], 10)
-      for (let i = lo; i <= hi; i++) nums.add(i)
-    } else if (/^\d+$/.test(part.trim())) {
-      nums.add(parseInt(part.trim(), 10))
+function parsePhaseRanges (raw) {
+  if (!raw) throw new Error('--phase requires a phase number, list, or range')
+  return raw.split(',').map(part => {
+    const match = part.trim().match(/^(\d+)(?:-(\d+))?$/)
+    if (!match) throw new Error(`Invalid smoke-test phase: "${part}"`)
+    const lo = Number(match[1])
+    const hi = Number(match[2] ?? match[1])
+    if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || hi < lo) {
+      throw new Error(`Invalid smoke-test phase: "${part}"`)
     }
-  }
-  return nums.size > 0 ? nums : null
+    return [lo, hi]
+  })
 }
-const ONLY_PHASES = PHASE_ARG_IDX !== -1
-  ? _parsePhaseSet(process.argv[PHASE_ARG_IDX + 1])
-  : (() => {
-      // Accept bare positional phase spec (e.g. "3" or "1-3" or "1,2,3")
-      const positional = process.argv.slice(2).find(a => !a.startsWith('--') && /^[\d,\-]+$/.test(a) && !/^-\d/.test(a))
-      return positional !== undefined ? _parsePhaseSet(positional) : null
-    })()
 
 class InteractiveExit extends Error {
   constructor (action) {
@@ -155,6 +145,30 @@ let entOctokit = null
 // Snapshot of each managed app's installation state, captured at the start of
 // Phase 17 and restored during teardown so shared apps are left untouched.
 const appInstallSnapshot = {}
+// Branches created by this run; teardown deletes them, closing their PRs.
+const createdBranches = new Map()
+
+// When SMOKE_STATE_FILE is set, fixture state is persisted so an interrupted
+// run (e.g. a cancelled workflow) can be cleaned up with --teardown-only.
+const STATE_FILE = process.env.SMOKE_STATE_FILE || ''
+
+function saveState () {
+  if (!STATE_FILE) return
+  const state = { appInstallSnapshot, branches: [...createdBranches.values()] }
+  fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), { mode: 0o600 })
+}
+
+function loadState () {
+  if (!STATE_FILE || !fs.existsSync(STATE_FILE)) return false
+  const state = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'))
+  Object.assign(appInstallSnapshot, state.appInstallSnapshot || {})
+  for (const b of state.branches || []) createdBranches.set(`${b.owner}/${b.repo}:${b.branch}`, b)
+  return true
+}
+
+function clearState () {
+  if (STATE_FILE) fs.rmSync(STATE_FILE, { force: true })
+}
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -178,6 +192,7 @@ function sleep (ms) { return new Promise(resolve => setTimeout(resolve, ms)) }
 async function poll (fn, { timeout = MAX_POLL_MS, interval = POLL_INTERVAL_MS, desc = 'condition' } = {}) {
   const start = Date.now()
   while (Date.now() - start < timeout) {
+    assertSafeSettingsRunning()
     const result = await fn()
     if (result) return result
     await sleep(interval)
@@ -215,7 +230,9 @@ async function runPhase (label, fn) {
     skipNext = false
     return 'skipped'
   }
+  assertSafeSettingsRunning()
   await fn()
+  assertSafeSettingsRunning()
   if (!INTERACTIVE) return 'continue'
   const action = await pause(label)
   if (action === 'skip') skipNext = true
@@ -300,6 +317,8 @@ async function createBranch (owner, repo, branchName) {
   const defaultBranch = await getDefaultBranch()
   const { data: ref } = await octokit.rest.git.getRef({ owner, repo, ref: `heads/${defaultBranch}` })
   await octokit.rest.git.createRef({ owner, repo, ref: `refs/heads/${branchName}`, sha: ref.object.sha })
+  createdBranches.set(`${owner}/${repo}:${branchName}`, { owner, repo, branch: branchName })
+  saveState()
 }
 
 async function deleteBranch (owner, repo, branch) {
@@ -490,24 +509,88 @@ async function addInstallationRepos (installationId, repositoryNames) {
 // ─── Safe-settings process management ────────────────────────────────────────
 
 let ssProcess = null
+// Set when safe-settings exits without being stopped by the smoke test.
+let ssUnexpectedExit = null
+const SS_PORT = process.env.PORT || 3000
+const SS_STARTUP_TIMEOUT_MS = 60000
+const SS_OUTPUT_TAIL_LINES = 40
 
+class SafeSettingsExitedError extends Error {}
+
+function describeExit (code, signal, outputTail) {
+  const reason = signal ? `signal ${signal}` : `code ${code}`
+  const tail = outputTail.length ? `\n--- last safe-settings output ---\n${outputTail.join('\n')}` : ''
+  return `safe-settings exited unexpectedly with ${reason}${tail}`
+}
+
+// Starts safe-settings and resolves once it answers /ping. Rejects if the
+// process exits (or fails to spawn) before becoming ready.
 function startSafeSettings () {
   log('Starting safe-settings...')
-  ssProcess = spawn('npm', ['start'], {
+  ssUnexpectedExit = null
+  const outputTail = []
+  const capture = (stream) => (d) => {
+    if (process.env.SMOKE_VERBOSE) stream.write(d)
+    outputTail.push(...d.toString().split('\n').filter(Boolean))
+    if (outputTail.length > SS_OUTPUT_TAIL_LINES) outputTail.splice(0, outputTail.length - SS_OUTPUT_TAIL_LINES)
+  }
+
+  const proc = spawn('npm', ['start'], {
     cwd: __dirname,
     env: process.env,
     stdio: ['ignore', 'pipe', 'pipe']
   })
-  ssProcess.stdout.on('data', (d) => { if (process.env.SMOKE_VERBOSE) process.stdout.write(d) })
-  ssProcess.stderr.on('data', (d) => { if (process.env.SMOKE_VERBOSE) process.stderr.write(d) })
-  ssProcess.on('exit', (code) => { log(`safe-settings exited with code ${code}`) })
+  ssProcess = proc
+  proc.stdout.on('data', capture(process.stdout))
+  proc.stderr.on('data', capture(process.stderr))
+
+  const exited = new Promise((resolve) => {
+    proc.on('error', (err) => resolve({ error: err }))
+    proc.on('exit', (code, signal) => resolve({ code, signal }))
+  })
+  exited.then(({ error, code, signal }) => {
+    if (ssProcess !== proc) {
+      log(`safe-settings exited with ${signal ? `signal ${signal}` : `code ${code}`}`)
+      return
+    }
+    ssProcess = null
+    ssUnexpectedExit = error
+      ? `safe-settings failed to start: ${error.message}`
+      : describeExit(code, signal, outputTail)
+    console.error(`\x1b[31m[smoke] ${ssUnexpectedExit}\x1b[0m`)
+  })
+
+  const ready = (async () => {
+    const start = Date.now()
+    while (Date.now() - start < SS_STARTUP_TIMEOUT_MS) {
+      if (ssProcess !== proc) return false
+      try {
+        const res = await fetch(`http://localhost:${SS_PORT}/ping`, {
+          signal: AbortSignal.timeout(Math.max(1, SS_STARTUP_TIMEOUT_MS - (Date.now() - start)))
+        })
+        if (res.ok) return true
+      } catch { /* not listening yet */ }
+      await sleep(1000)
+    }
+    throw new SafeSettingsExitedError(`safe-settings did not respond on http://localhost:${SS_PORT}/ping within ${SS_STARTUP_TIMEOUT_MS / 1000}s`)
+  })()
+
+  return Promise.race([ready, exited.then(() => false)]).then((ok) => {
+    if (!ok) throw new SafeSettingsExitedError(ssUnexpectedExit || 'safe-settings exited before becoming ready')
+    log(`safe-settings is ready on port ${SS_PORT}`)
+  })
+}
+
+function assertSafeSettingsRunning () {
+  if (ssUnexpectedExit) throw new SafeSettingsExitedError(ssUnexpectedExit)
 }
 
 function stopSafeSettings () {
   if (ssProcess) {
     log('Stopping safe-settings...')
-    ssProcess.kill('SIGTERM')
+    const proc = ssProcess
     ssProcess = null
+    proc.kill('SIGTERM')
   }
 }
 
@@ -1254,9 +1337,8 @@ async function setup () {
   await cleanDirectory(ORG, ADMIN_REPO, `${CONFIG_PATH}/repos`)
   await cleanDirectory(ORG, ADMIN_REPO, `${CONFIG_PATH}/suborgs`)
 
-  startSafeSettings()
   log('Waiting for safe-settings to initialize...')
-  await sleep(15000)
+  await startSafeSettings()
   log('Setup complete')
 }
 
@@ -2569,6 +2651,13 @@ async function teardown () {
   logPhase('Phase 9: Teardown')
 
   stopSafeSettings()
+  // A crash was already reported; don't let it block cleanup.
+  ssUnexpectedExit = null
+
+  if (createdBranches.size > 0) {
+    log('Deleting smoke-test branches (closes any open PRs)...')
+    for (const { owner, repo, branch } of createdBranches.values()) await deleteBranch(owner, repo, branch)
+  }
 
   log('Deleting test repos...')
   try { await octokit.rest.repos.update({ owner: ORG, repo: 'demo-repo-service1', archived: false }) } catch { /* ok */ }
@@ -2576,16 +2665,25 @@ async function teardown () {
 
   // Restore app installations to their original state so shared enterprise
   // apps are left untouched by the smoke test.
-  if (entOctokit && Object.keys(appInstallSnapshot).length > 0) {
-    log('Restoring app installation repository selections...')
-    for (const [slug, snap] of Object.entries(appInstallSnapshot)) {
-      try {
-        if (snap.selection === 'all') {
-          await setInstallationSelection(snap.installationId, 'all')
-        } else if (snap.selection === 'selected' && snap.repos.length > 0) {
-          await setInstallationSelection(snap.installationId, 'selected', snap.repos)
+  let restoreFailed = false
+  if (Object.keys(appInstallSnapshot).length > 0) {
+    if (!entOctokit) {
+      restoreFailed = true
+      logFail('Cannot restore app installation selections: enterprise installation not available')
+    } else {
+      log('Restoring app installation repository selections...')
+      for (const [slug, snap] of Object.entries(appInstallSnapshot)) {
+        try {
+          if (snap.selection === 'all') {
+            await setInstallationSelection(snap.installationId, 'all')
+          } else if (snap.selection === 'selected' && snap.repos.length > 0) {
+            await setInstallationSelection(snap.installationId, 'selected', snap.repos)
+          }
+        } catch (e) {
+          restoreFailed = true
+          logFail(`Could not restore app '${slug}' installation: ${e.message}`)
         }
-      } catch (e) { log(`  Could not restore app '${slug}' installation: ${e.message}`) }
+      }
     }
   }
 
@@ -2622,6 +2720,8 @@ async function teardown () {
   await cleanDirectory(ORG, ADMIN_REPO, `${CONFIG_PATH}/repos`)
   await cleanDirectory(ORG, ADMIN_REPO, `${CONFIG_PATH}/suborgs`)
 
+  if (!restoreFailed) clearState()
+  else if (STATE_FILE) log(`Keeping ${STATE_FILE}; re-run with --teardown-only to retry restoring app selections`)
   log('Teardown complete')
 }
 
@@ -2987,6 +3087,7 @@ async function phase17AppInstallations () {
       selection: inst.repository_selection,
       repos: inst.repository_selection === 'selected' ? await listInstallationRepoNames(inst.id) : []
     }
+    saveState()
   }
 
   const primary = appInstallSnapshot[app]
@@ -4229,11 +4330,89 @@ async function main () {
   if (process.env.CRON) {
     throw new Error('Smoke tests require CRON unset to avoid syncing other installations')
   }
+  const args = process.argv.slice(2)
+  let phaseSpec
+  let teardownOnly = false
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === '--interactive' || arg === 'interactive') continue
+    if (arg === '--teardown-only') { teardownOnly = true; continue }
+    if (phaseSpec !== undefined) throw new Error(`Unexpected smoke-test argument: "${arg}"`)
+    if (arg === '--phase') {
+      phaseSpec = args[++i]
+      if (phaseSpec === undefined) throw new Error('--phase requires a phase number, list, or range')
+    } else if (arg.startsWith('--phase=')) {
+      phaseSpec = arg.slice('--phase='.length)
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unrecognized smoke-test argument: "${arg}"`)
+    } else {
+      phaseSpec = arg
+    }
+  }
+  if (teardownOnly && phaseSpec !== undefined) throw new Error('--teardown-only cannot be combined with a phase selection')
+  if (teardownOnly && !loadState()) {
+    log('No interrupted smoke run to clean up.')
+    return
+  }
+  const phaseRanges = phaseSpec === undefined ? null : parsePhaseRanges(phaseSpec)
+
+  let installationId
+  const allPhases = [
+    ['Phase 0: Setup', setup],
+    ['Phase 1: Create test repo', phase1CreateRepo],
+    ['Phase 2: Drift remediation - Team removal', phase2DriftTeam],
+    ['Phase 3: Drift remediation - Rogue ruleset', phase3DriftRuleset],
+    ['Phase 4: Create demo-repo-service1', phase4DemoRepo1],
+    ['Phase 5: Create suborg config', phase5Suborg],
+    ['Phase 6: Archive demo-repo-service1', phase6Archive],
+    ['Phase 7: Create demo-repo-service2', phase7DemoRepo2],
+    ['Phase 7b: External group team', phase7bExternalGroupTeam],
+    ['Phase 8: Org-level settings', phase8OrgSettings],
+    ['Phase 10: disable_plugins', phase10DisablePlugins],
+    ['Phase 11: additive_plugins', phase11AdditivePlugins],
+    ['Phase 12: custom_properties', phase12CustomProperties],
+    ['Phase 12: custom_repository_roles', phase12CustomRoles],
+    ['Phase 12: rulesets', phase12Rulesets],
+    ['Phase 13: variables', phase13Variables],
+    ['Phase 14: regressions', phase14RegressionCoverage],
+    ['Phase 15: Ruleset array drift', phase15RulesetArrayDrift],
+    ['Phase 16: Ruleset name/slug resolution', phase16RulesetNameResolution],
+    ['Phase 17: App installation management', phase17AppInstallations],
+    ['Phase 18: Team include/exclude filters', phase18TeamIncludeExclude],
+    ['Phase 19: Bypass actor convergence', phase19BypassActorConvergence],
+    ['Phase 20: Custom property exclusions', phase20CustomPropertyExclusions],
+    ['Phase 21: Variable pagination', phase21VariablePagination],
+    ['Phase 22: Test-org installation full-sync NOP', () => phase22InstallationFullSync(app, installationId)],
+    ['Phase 23: Config loading', phase23ConfigLoading],
+    ['Phase 24: Organization sync targeting', phase24OrganizationSyncTargeting],
+    ['Phase 25: Archived repositories', phase25ArchivedRepositories],
+    ['Phase 26: Team slug comparisons', phase26TeamSlugComparison],
+    ['Phase 27: Opt-in PR comment summary', phase27PrCommentSummary],
+    ['Phase 28: Repo config file rename validation', phase28RepoConfigRename]
+  ]
+
+  const phaseNumber = ([label]) => Number(label.match(/^Phase (\d+):/)?.[1])
+  const phases = phaseRanges
+    ? allPhases.filter(entry => {
+      const phase = phaseNumber(entry)
+      return phase === 0 || phaseRanges.some(([lo, hi]) => phase >= lo && phase <= hi)
+    })
+    : allPhases
+  if (phaseRanges && phaseRanges.some(([lo, hi]) => !allPhases.some(entry => {
+    const n = phaseNumber(entry)
+    return n > 0 && n >= lo && n <= hi
+  }))) {
+    const valid = new Set(allPhases.map(phaseNumber).filter(n => n > 0))
+    throw new Error(`No matching smoke-test phases for one or more requested ranges. Valid phase numbers: ${[...valid].join(', ')}`)
+  }
+  if (!teardownOnly && phases.some(entry => [2, 3, 15].includes(phaseNumber(entry))) && !GH_TOKEN) {
+    throw new Error('GH_TOKEN env var is required for drift tests (set to a fine-grained PAT)')
+  }
+
   const { App } = await import('octokit')
   const app = new App({ appId: APP_ID, privateKey: PRIVATE_KEY })
 
   // Find installation for our org
-  let installationId
   for await (const { installation } of app.eachInstallation.iterator()) {
     // Org/user installations key off account.login (only enterprise accounts have a slug).
     if (installation.account && installation.account.login && installation.account.login.toLowerCase() === ORG.toLowerCase()) {
@@ -4263,6 +4442,26 @@ async function main () {
     if (!entOctokit) log(`\x1b[33m⚠ No enterprise installation found for '${GH_ENTERPRISE}' — Phase 17 will report a failure.\x1b[0m`)
   }
 
+  if (teardownOnly) {
+    log('Cleaning up an interrupted smoke run...')
+    await teardown()
+    process.exit(failCount > 0 ? 1 : 0)
+  }
+
+  // Runners signal cancelled steps with SIGINT/SIGTERM; stop the app so it
+  // does not outlive the run. Cleanup is left to --teardown-only.
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.once(signal, () => {
+      stopSafeSettings()
+      log(`Received ${signal}; exiting without teardown.${STATE_FILE ? ' Run with --teardown-only to restore the test org.' : ''}`)
+      process.exit(signal === 'SIGINT' ? 130 : 143)
+    })
+  }
+  if (STATE_FILE && fs.existsSync(STATE_FILE)) {
+    throw new Error(`Unfinished smoke-test state exists at ${STATE_FILE}; run with --teardown-only before starting another run`)
+  }
+  saveState()
+
   console.log(`
 \x1b[36m╔══════════════════════════════════════╗
 ║   Safe-Settings Smoke Test           ║
@@ -4272,58 +4471,13 @@ async function main () {
 `)
 
   if (INTERACTIVE) log('\x1b[33m[interactive] Mode enabled — will pause after each phase.\x1b[0m')
-  if (ONLY_PHASES !== null) log(`\x1b[33m[phase filter] Running setup + phase(s) [${[...ONLY_PHASES].join(', ')}] + teardown only.\x1b[0m`)
+  if (phaseRanges) {
+    const selected = new Set(phases.slice(1).map(phaseNumber))
+    log(`\x1b[33m[phase filter] Running setup + phase(s) [${[...selected].join(', ')}] + teardown only.\x1b[0m`)
+  }
 
   let doTeardown = true
   try {
-    const allPhases = [
-      ['Phase 0: Setup', setup],
-      ['Phase 1: Create test repo', phase1CreateRepo],
-      ['Phase 2: Drift remediation - Team removal', phase2DriftTeam],
-      ['Phase 3: Drift remediation - Rogue ruleset', phase3DriftRuleset],
-      ['Phase 4: Create demo-repo-service1', phase4DemoRepo1],
-      ['Phase 5: Create suborg config', phase5Suborg],
-      ['Phase 6: Archive demo-repo-service1', phase6Archive],
-      ['Phase 7: Create demo-repo-service2', phase7DemoRepo2],
-      ['Phase 7b: External group team', phase7bExternalGroupTeam],
-      ['Phase 8: Org-level settings', phase8OrgSettings],
-      ['Phase 10: disable_plugins', phase10DisablePlugins],
-      ['Phase 11: additive_plugins', phase11AdditivePlugins],
-      ['Phase 12: custom_properties', phase12CustomProperties],
-      ['Phase 12: custom_repository_roles', phase12CustomRoles],
-      ['Phase 12: rulesets', phase12Rulesets],
-      ['Phase 13: variables', phase13Variables],
-      ['Phase 14: regressions', phase14RegressionCoverage],
-      ['Phase 15: Ruleset array drift', phase15RulesetArrayDrift],
-      ['Phase 16: Ruleset name/slug resolution', phase16RulesetNameResolution],
-      ['Phase 17: App installation management', phase17AppInstallations],
-      ['Phase 18: Team include/exclude filters', phase18TeamIncludeExclude],
-      ['Phase 19: Bypass actor convergence', phase19BypassActorConvergence],
-      ['Phase 20: Custom property exclusions', phase20CustomPropertyExclusions],
-      ['Phase 21: Variable pagination', phase21VariablePagination],
-      ['Phase 22: Test-org installation full-sync NOP', () => phase22InstallationFullSync(app, installationId)],
-      ['Phase 23: Config loading', phase23ConfigLoading],
-      ['Phase 24: Organization sync targeting', phase24OrganizationSyncTargeting],
-      ['Phase 25: Archived repositories', phase25ArchivedRepositories],
-      ['Phase 26: Team slug comparisons', phase26TeamSlugComparison],
-      ['Phase 27: Opt-in PR comment summary', phase27PrCommentSummary],
-      ['Phase 28: Repo config file rename validation', phase28RepoConfigRename]
-    ]
-
-    // When --phase is given, only run setup (phase 0) + the requested phase(s).
-    // Phase labels start with "Phase N:" so we match on that prefix.
-    const phases = ONLY_PHASES !== null
-      ? allPhases.filter(([label]) => {
-        if (label.startsWith('Phase 0:')) return true
-        const m = label.match(/^Phase (\d+)[:\s]/)
-        return m !== null && ONLY_PHASES.has(parseInt(m[1], 10))
-      })
-      : allPhases
-
-    if (ONLY_PHASES !== null && phases.length < 2) {
-      const valid = allPhases.map(([label]) => label.replace(/^Phase (\S+):.*/, '$1')).filter(n => n !== '0').join(', ')
-      throw new Error(`No phases matching [${[...ONLY_PHASES].join(', ')}] found. Valid phase numbers: ${valid}`)
-    }
     for (const [label, fn] of phases) {
       const action = await runPhase(label, fn)
       if (action === 'abort') { doTeardown = false; break }
@@ -4332,9 +4486,10 @@ async function main () {
   } catch (err) {
     if (err instanceof InteractiveExit) {
       if (err.action === 'abort') doTeardown = false
+    } else if (err instanceof SafeSettingsExitedError) {
+      logFail(`Aborting remaining phases: ${err.message}`)
     } else {
-      console.error(`\x1b[31mFatal error: ${err.message}\x1b[0m`)
-      console.error(err.stack)
+      throw err
     }
   } finally {
     if (doTeardown) await teardown()
