@@ -4106,6 +4106,149 @@ async function phase24OrganizationSyncTargeting () {
     '24: full-sync CLI reported no failure')
 }
 
+// Phase 28: repo config file renames in a PR (issue #1141, ADR 0002). Each
+// rename is made as delete + create commits followed by a further edit to the
+// new file, so the check run must detect the rename from the PR's net diff.
+async function phase28RepoConfigRename () {
+  logPhase('Phase 28: Repo config file rename validation')
+  const defaultBranch = await getDefaultBranch()
+  const OLD = 'smoke-rename-a'
+  const NEW = 'smoke-rename-b'
+  const repoPath = slug => `${CONFIG_PATH}/repos/${slug}.yml`
+  // Padding keeps old/new contents similar enough for git rename detection.
+  const fixtureYml = (name, description = 'Phase 28 rename fixture') => [
+    '# Phase 28 smoke fixture for repo config file rename validation.',
+    '# These comment lines keep the file similar across the rename so that',
+    '# git reports it as renamed rather than removed + added.',
+    '# Do not edit by hand; the smoke test creates and deletes this file.',
+    'repository:',
+    `  name: ${name}`,
+    `  description: ${description}`,
+    '  has_issues: true',
+    '  has_wiki: false',
+    '  has_projects: false',
+    ''
+  ].join('\n')
+  const branches = []
+  const prs = []
+  let committedFixture = false
+
+  const outputOf = checkRun => `${checkRun?.output?.title || ''}\n${checkRun?.output?.summary || ''}\n${checkRun?.output?.text || ''}`
+
+  const openPR = async (id, title, edits) => {
+    const branch = `smoke-test-phase28${id}`
+    branches.push(branch)
+    await deleteBranch(ORG, ADMIN_REPO, branch)
+    await createBranch(ORG, ADMIN_REPO, branch)
+    for (const edit of edits) await edit(branch)
+    const pr = await createPR(ORG, ADMIN_REPO, `28${id}: ${title}`, branch, defaultBranch)
+    prs.push(pr.number)
+    log('Waiting for NOP check run...')
+    await sleep(WEBHOOK_SETTLE_MS)
+    const { data: latest } = await octokit.rest.pulls.get({ owner: ORG, repo: ADMIN_REPO, pull_number: pr.number })
+    const checkRun = await waitForCheckRun(ORG, ADMIN_REPO, latest.head.sha)
+    assert(checkRun !== null, `28${id}: NOP check run completed`)
+    const files = await octokit.paginate(octokit.rest.pulls.listFiles, { owner: ORG, repo: ADMIN_REPO, pull_number: pr.number, per_page: 100 })
+    return { checkRun, files }
+  }
+
+  // Contents reads can lag just after a commit, so the sha lookup in
+  // createOrUpdateFile may miss the file; retry until the update lands.
+  const writeWithRetry = async (filePath, content, branch, message) => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await createOrUpdateFile(ORG, ADMIN_REPO, filePath, content, branch, message)
+      } catch (error) {
+        if (attempt >= 5 || ![409, 422].includes(error.status)) throw error
+        await sleep(2000)
+      }
+    }
+  }
+
+  const renameEdits = (name) => [
+    branch => deleteFile(ORG, ADMIN_REPO, repoPath(OLD), branch, `28: remove ${OLD}.yml`),
+    branch => createOrUpdateFile(ORG, ADMIN_REPO, repoPath(NEW), fixtureYml(name), branch, `28: add ${NEW}.yml`),
+    // A later commit in the same PR must not hide the earlier rename.
+    branch => writeWithRetry(repoPath(NEW), fixtureYml(name, 'Phase 28 edited after rename'), branch, `28: edit ${NEW}.yml after rename`)
+  ]
+  const assertRenamedInDiff = (id, files) => {
+    const f = files.find(file => file.filename === repoPath(NEW))
+    assert(f?.status === 'renamed' && f?.previous_filename === repoPath(OLD), `28${id}: PR net diff reports ${OLD}.yml -> ${NEW}.yml as renamed (got: ${f?.status})`)
+  }
+
+  try {
+    for (const name of [OLD, NEW]) {
+      try {
+        await octokit.rest.repos.get({ owner: ORG, repo: name })
+        throw new Error(`Phase 28 refuses to reuse pre-existing repo ${name}`)
+      } catch (error) {
+        if (error.status !== 404) throw error
+      }
+    }
+    await ensureRepo(OLD)
+    await createOrUpdateFile(ORG, ADMIN_REPO, repoPath(OLD), fixtureYml(OLD), defaultBranch, `28: add ${OLD}.yml fixture`)
+    committedFixture = true
+    await sleep(WEBHOOK_SETTLE_MS)
+
+    // 28a: renamed file + matching name, but the target repo does not exist.
+    {
+      log(`28a: Renaming ${OLD}.yml -> ${NEW}.yml with name: ${NEW} (repo missing)`)
+      const { checkRun, files } = await openPR('a', 'rename repo yml to missing repo', renameEdits(NEW))
+      assertRenamedInDiff('a', files)
+      if (checkRun) {
+        assert(checkRun.conclusion !== 'success', `28a: NOP check run is NOT success (got: ${checkRun.conclusion})`)
+        assert(/does not exist/.test(outputOf(checkRun)), '28a: check run output explains the target repo does not exist')
+      }
+    }
+
+    // 28b: renamed file but repository.name left as the old name.
+    {
+      log(`28b: Renaming ${OLD}.yml -> ${NEW}.yml with name: ${OLD} unchanged`)
+      const { checkRun, files } = await openPR('b', 'rename repo yml keeping old name', renameEdits(OLD))
+      assertRenamedInDiff('b', files)
+      if (checkRun) {
+        assert(checkRun.conclusion !== 'success', `28b: NOP check run is NOT success (got: ${checkRun.conclusion})`)
+        assert(/does not match the new filename/.test(outputOf(checkRun)), '28b: check run output explains the name/filename mismatch')
+      }
+    }
+
+    // 28c: supported rename — same filename, new repository.name.
+    {
+      log(`28c: Changing repository.name in ${OLD}.yml (supported rename)`)
+      const { checkRun } = await openPR('c', 'supported repo rename', [
+        branch => createOrUpdateFile(ORG, ADMIN_REPO, repoPath(OLD), fixtureYml('smoke-rename-c'), branch, '28c: set repository.name')
+      ])
+      if (checkRun) {
+        assert(checkRun.conclusion === 'success', `28c: NOP check run is success (got: ${checkRun.conclusion})`)
+        assert(/Repo rename: smoke-rename-a (->|-&gt;) smoke-rename-c/.test(outputOf(checkRun)), '28c: check run output reports the repo rename')
+      }
+    }
+
+    // 28d: the repo was already renamed in GitHub; renaming its yml to match is allowed.
+    if (process.env.BLOCK_REPO_RENAME_BY_HUMAN === 'true') {
+      log('28d: skipped — BLOCK_REPO_RENAME_BY_HUMAN=true would revert the direct repo rename')
+    } else {
+      log(`28d: Renaming repo ${OLD} -> ${NEW} in GitHub, then renaming its yml to match`)
+      await octokit.rest.repos.update({ owner: ORG, repo: OLD, name: NEW })
+      const { checkRun, files } = await openPR('d', 'align repo yml with renamed repo', renameEdits(NEW))
+      assertRenamedInDiff('d', files)
+      if (checkRun) assert(checkRun.conclusion === 'success', `28d: NOP check run is success for an existing renamed repo (got: ${checkRun.conclusion})`)
+    }
+    log('Phase 28 complete')
+  } finally {
+    for (const number of prs) {
+      try { await octokit.rest.pulls.update({ owner: ORG, repo: ADMIN_REPO, pull_number: number, state: 'closed' }) } catch { /* ok */ }
+    }
+    for (const branch of branches) await deleteBranch(ORG, ADMIN_REPO, branch)
+    if (committedFixture) {
+      await deleteFile(ORG, ADMIN_REPO, repoPath(OLD), defaultBranch, `28: remove ${OLD}.yml fixture`)
+      await sleep(WEBHOOK_SETTLE_MS)
+    }
+    await deleteRepo(ORG, NEW)
+    await deleteRepo(ORG, OLD)
+  }
+}
+
 async function phase22InstallationFullSync (app, installationId) {
   logPhase('Phase 22: Test-org installation full-sync NOP')
   if (!process.env.GH_ORG || process.env.GH_ORG.toLowerCase() !== ORG.toLowerCase() || process.env.CRON) {
@@ -4244,7 +4387,8 @@ async function main () {
     ['Phase 24: Organization sync targeting', phase24OrganizationSyncTargeting],
     ['Phase 25: Archived repositories', phase25ArchivedRepositories],
     ['Phase 26: Team slug comparisons', phase26TeamSlugComparison],
-    ['Phase 27: Opt-in PR comment summary', phase27PrCommentSummary]
+    ['Phase 27: Opt-in PR comment summary', phase27PrCommentSummary],
+    ['Phase 28: Repo config file rename validation', phase28RepoConfigRename]
   ]
 
   const phaseNumber = ([label]) => Number(label.match(/^Phase (\d+):/)?.[1])
