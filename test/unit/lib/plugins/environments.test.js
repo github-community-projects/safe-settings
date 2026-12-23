@@ -692,6 +692,60 @@ describe('Environments Plugin test suite', () => {
     })
   })
 
+  // GitHub rejects protection rule fields, even empty ones, on private repos without the plan for them
+  describe('When the config only sets a deployment branch policy', () => {
+    const syncEnvironment = async (protectionRules) => {
+      environmentName = 'deployment-branch-policy_environment'
+      const plugin = new Environments(undefined, github, { owner: org, repo }, [
+        {
+          name: environmentName,
+          deployment_branch_policy: {
+            protected_branches: true,
+            custom_branch_policies: false
+          }
+        }
+      ], log, errors)
+
+      when(github.request)
+        .calledWith('GET /repos/:org/:repo/environments', { org, repo })
+        .mockResolvedValue({
+          data: {
+            environments: [
+              fillEnvironment({ name: environmentName, protection_rules: protectionRules })
+            ]
+          }
+        })
+
+      await plugin.sync()
+
+      return github.request.mock.calls.find(([url]) => url === 'PUT /repos/:org/:repo/environments/:environment_name')[1]
+    }
+
+    it('leaves out the protection rule fields when there is no rule to set or clear', async () => {
+      const options = await syncEnvironment([])
+
+      expect(options).toEqual({
+        org,
+        repo,
+        environment_name: environmentName,
+        deployment_branch_policy: { protected_branches: true, custom_branch_policies: false }
+      })
+    })
+
+    it('sends empty protection rule fields to clear the existing rules', async () => {
+      const options = await syncEnvironment([
+        { type: 'wait_timer', wait_timer: 5 },
+        { type: 'required_reviewers', prevent_self_review: true, reviewers: [{ type: 'User', reviewer: { id: 1 } }] }
+      ])
+
+      expect(options).toEqual(expect.objectContaining({
+        wait_timer: 0,
+        prevent_self_review: false,
+        reviewers: []
+      }))
+    })
+  })
+
   // Zero existing environments
   describe('When there are no existing environments, and the config has one environment', () => {
     it('detect that and environment needs to be added, and add it', async () => {
