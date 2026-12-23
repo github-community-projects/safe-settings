@@ -383,9 +383,10 @@ before applying the ruleset:
   - `Team` → team slug
   - `User` → username
   - `Integration` → GitHub App slug
-  - `RepositoryRole` → role name. Built-in roles (`read`, `triage`, `write`,
-    `maintain`, `admin`) are mapped automatically; any other name is looked up
-    among the organization's custom repository roles.
+  - `RepositoryRole` → role name. Built-in roles (`write`, `maintain`, `admin`)
+    are mapped automatically; any other name is looked up among the
+    organization's custom repository roles. `read` and `triage` are rejected,
+    because GitHub only accepts roles with write access as bypass actors.
 - `required_reviewers[].reviewer.slug` — an alternative to `reviewer.id`, the
   slug of the reviewing team.
 
