@@ -22,11 +22,20 @@ steps:
     env:
       GH_TOKEN: ${{ github.token }}
     run: |
-      mkdir -p /tmp/gh-aw/data
-      gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" --slurp |
-        jq '[.[][] | select((.created_at | fromdateiso8601) > (now - 30 * 86400))
-          | select(all(.labels[]; .name != "triaged"))
-          | {number, sha: .head.sha, draft}]' > /tmp/gh-aw/data/candidates.json
+      set -euo pipefail
+      mkdir -p /tmp/gh-aw/data /tmp/gh-aw/prs
+      cutoff=$(( $(date -u +%s) - 30 * 86400 ))
+      # Newest first; stop at the first page that reaches PRs older than the cutoff.
+      for ((page = 1; ; page++)); do
+        file=/tmp/gh-aw/prs/$page.json
+        gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&sort=created&direction=desc&per_page=100&page=$page" > "$file"
+        jq -e --argjson cutoff "$cutoff" \
+          'length < 100 or (last.created_at | fromdateiso8601) <= $cutoff' "$file" > /dev/null && break
+      done
+      jq -s --argjson cutoff "$cutoff" '[.[][] | select((.created_at | fromdateiso8601) > $cutoff)]
+        | sort_by(.created_at) | reverse | [.[]
+        | select(all(.labels[]; .name != "triaged"))
+        | {number, sha: .head.sha, draft}]' /tmp/gh-aw/prs/*.json > /tmp/gh-aw/data/candidates.json
 safe-outputs:
   dispatch-workflow:
     workflows: [pr-triage-validation]
