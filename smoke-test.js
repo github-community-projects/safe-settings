@@ -2975,7 +2975,7 @@ async function phase16RulesetNameResolution () {
     if (details) {
       const actors = details.bypass_actors || []
       assert(actors.some(a => a.actor_type === 'Team' && a.actor_id === teamId), `16a: Team name resolved to actor_id ${teamId}`)
-      assert(actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === 4), '16a: built-in role "maintain" resolved to actor_id 4')
+      assert(actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === 2), '16a: built-in role "maintain" resolved to actor_id 2')
       assert(actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === roleId), `16a: custom role resolved to actor_id ${roleId}`)
       // GitHub only ever stores ids; the human-friendly alias must not leak through.
       assert(actors.every(a => a.name === undefined), '16a: no "name" alias present in applied ruleset (resolved to ids)')
@@ -2991,7 +2991,7 @@ async function phase16RulesetNameResolution () {
     await deleteBranch(ORG, ADMIN_REPO, branch)
   }
 
-  // ── 16b: Modify the ruleset by name — swap built-in maintain(4) → admin(5) ──
+  // ── 16b: Modify the ruleset by name — swap built-in maintain(2) → admin(5) ──
   const modifyActors = createActors.map(a =>
     (a.actor_type === 'RepositoryRole' && a.name === 'maintain') ? { ...a, name: 'admin' } : a)
   {
@@ -3016,9 +3016,9 @@ async function phase16RulesetNameResolution () {
       const hasAdmin = actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === 5)
       const hasMaintain = actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === 4)
       return (hasAdmin && !hasMaintain) ? d : null
-    }, { desc: 'ruleset to be updated with admin role (5) replacing maintain (4)', timeout: 90000 })
+    }, { desc: 'ruleset to be updated with admin role (5) replacing maintain (2)', timeout: 90000 })
 
-    assert(updated !== null, '16b: ruleset modified by name — maintain(4) replaced with admin(5)')
+    assert(updated !== null, '16b: ruleset modified by name — maintain(2) replaced with admin(5)')
     if (updated) {
       const actors = updated.bypass_actors || []
       assert(actors.some(a => a.actor_type === 'Team' && a.actor_id === teamId), '16b: Team bypass actor preserved across modification')
