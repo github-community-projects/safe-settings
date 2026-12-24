@@ -1171,8 +1171,11 @@ branch policy. Require maintainer reviewers, prevent self-review, and turn
 off administrator bypass. Keep the smoke credentials in that environment,
 not in repository or organization secrets. A reviewer must verify the
 requested PR revision before releasing the credentials: the trusted workflow
-checks out and executes that exact PR SHA, including from forks. Without
-these protections, automated smoke tests are blocked.
+checks out and executes that exact PR SHA, including from forks. PR Triage
+Validation confirms the PR is still eligible and unchanged just before
+requesting smoke tests. The smoke workflow only accepts a pinned SHA from a
+default-branch caller. Without these protections, automated smoke tests are
+blocked.
 
 Fork CI auto-approval is limited to the read-only Node CI and CodeQL workflows
 for an unambiguous PR head on the default base branch, with no changed

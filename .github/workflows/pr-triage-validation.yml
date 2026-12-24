@@ -111,9 +111,7 @@ jobs:
     if: needs.review.outputs.smoke_ready == 'true'
     uses: ./.github/workflows/smoke-tests.yml
     with:
-      pr: ${{ inputs.pr }}
       head_sha: ${{ needs.update.outputs.head }}
-      base_sha: ${{ needs.update.outputs.base }}
       phase: ${{ needs.review.outputs.phase }}
 
   report:
