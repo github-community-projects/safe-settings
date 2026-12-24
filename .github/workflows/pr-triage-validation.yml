@@ -1,0 +1,177 @@
+name: PR Triage Validation
+run-name: Validate PR #${{ inputs.pr }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: PR number validated by PR Triage
+        type: string
+        required: true
+      head_sha:
+        description: Exact SHA reviewed by PR Triage
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-triage-${{ inputs.pr }}
+  cancel-in-progress: false
+
+env:
+  PR: ${{ inputs.pr }}
+  REVIEWED_SHA: ${{ inputs.head_sha }}
+
+jobs:
+  update:
+    if: github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      head: ${{ steps.update.outputs.head }}
+      base: ${{ steps.update.outputs.base }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: update
+        name: Update the PR from its base branch
+        env:
+          GH_TOKEN: ${{ secrets.PR_TRIAGE_TOKEN }}
+        run: bash .github/scripts/pr-triage.sh update
+
+  approve-fork-ci:
+    needs: update
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HEAD_SHA: ${{ needs.update.outputs.head }}
+      BASE_SHA: ${{ needs.update.outputs.base }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Approve allowlisted fork CI runs for this SHA
+        env:
+          GH_TOKEN: ${{ secrets.PR_TRIAGE_TOKEN }}
+        run: bash .github/scripts/pr-triage.sh approve
+
+  review:
+    needs: [update, approve-fork-ci]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      statuses: read
+    env:
+      HEAD_SHA: ${{ needs.update.outputs.head }}
+      BASE_SHA: ${{ needs.update.outputs.base }}
+    outputs:
+      phase: ${{ steps.phases.outputs.phase }}
+      smoke_ready: ${{ steps.gate.outputs.ready }}
+      security: ${{ steps.security.outputs.status }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Wait for checks on the updated PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/pr-triage.sh checks
+      - name: Install Copilot CLI
+        run: bash .github/scripts/pr-triage.sh install
+      - name: Fetch review evidence without checking out PR files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/pr-triage.sh evidence
+      - id: security
+        name: Run Copilot /security-review
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+        run: bash .github/scripts/pr-triage.sh security
+      - id: phases
+        name: Select smoke-test phases
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+        run: bash .github/scripts/pr-triage.sh phases
+      - id: gate
+        name: Verify smoke-test environment protection
+        if: steps.security.outputs.status == 'clean'
+        env:
+          GH_TOKEN: ${{ secrets.PR_TRIAGE_TOKEN }}
+        run: bash .github/scripts/pr-triage.sh smoke-gate
+
+  smoke:
+    needs: [update, review]
+    if: needs.review.outputs.smoke_ready == 'true'
+    uses: ./.github/workflows/smoke-tests.yml
+    with:
+      head_sha: ${{ needs.update.outputs.head }}
+      phase: ${{ needs.review.outputs.phase }}
+
+  report:
+    if: always() && github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch'
+    needs: [update, approve-fork-ci, review, smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      decision: ${{ steps.report.outputs.decision }}
+    env:
+      HEAD_SHA: ${{ needs.update.outputs.head }}
+      BASE_SHA: ${{ needs.update.outputs.base }}
+      UPDATE_RESULT: ${{ needs.update.result }}
+      FORK_CI_RESULT: ${{ needs.approve-fork-ci.result }}
+      REVIEW_RESULT: ${{ needs.review.result }}
+      SECURITY_RESULT: ${{ needs.review.outputs.security }}
+      SMOKE_RESULT: ${{ needs.smoke.result }}
+      SMOKE_READY: ${{ needs.review.outputs.smoke_ready }}
+      PHASE: ${{ needs.review.outputs.phase }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Copilot CLI
+        id: cli
+        run: bash .github/scripts/pr-triage.sh install
+      - name: Create or locate a smoke coverage issue
+        id: coverage
+        if: always() && needs.review.outputs.smoke_ready == 'true' && needs.review.outputs.phase == ''
+        env:
+          GH_TOKEN: ${{ secrets.PR_TRIAGE_ISSUES_TOKEN }}
+        run: bash .github/scripts/pr-triage.sh coverage
+      - name: Summarize validation and record the boolean decision
+        id: report
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+          COVERAGE_RESULT: ${{ steps.coverage.outcome }}
+          COVERAGE_ISSUE: ${{ steps.coverage.outputs.issue }}
+          CLI_RESULT: ${{ steps.cli.outcome }}
+        run: bash .github/scripts/pr-triage.sh report
+
+  label:
+    if: always() && needs.report.outputs.decision != ''
+    needs: [update, report]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    env:
+      HEAD_SHA: ${{ needs.update.outputs.head }}
+      DECISION: ${{ needs.report.outputs.decision }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Label the PR with the triage outcome
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/pr-triage.sh label

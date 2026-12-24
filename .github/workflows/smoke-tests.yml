@@ -1,6 +1,15 @@
 name: Smoke Tests
 
 on:
+  workflow_call:
+    inputs:
+      head_sha:
+        description: Reviewed and approved immutable commit SHA to test
+        type: string
+        required: true
+      phase:
+        description: Phase number, comma-separated list, or range (empty runs all phases)
+        type: string
   workflow_dispatch:
     inputs:
       phase:
@@ -21,6 +30,7 @@ permissions:
 concurrency:
   group: smoke-tests
   cancel-in-progress: false
+  queue: max
 
 jobs:
   smoke-tests:
@@ -29,6 +39,18 @@ jobs:
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
+      # Callers own PR eligibility checks. This only ensures a pinned commit runs
+      # with smoke credentials when called from a default-branch workflow.
+      - name: Validate trusted caller and inputs
+        if: inputs.head_sha != ''
+        env:
+          HEAD_SHA: ${{ inputs.head_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ ! $HEAD_SHA =~ ^[0-9a-f]{40}$ || $GITHUB_REF != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo '::error::Invalid commit SHA or untrusted workflow ref.'
+            exit 1
+          fi
       - name: Check interactive mode
         if: inputs.interactive
         run: |
@@ -36,12 +58,14 @@ jobs:
           exit 1
       - uses: actions/checkout@v6
         with:
+          ref: ${{ inputs.head_sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v6
         if: env.ACT != 'true'
         with:
           node-version-file: .nvmrc
-          cache: npm
+          cache: ${{ !inputs.head_sha && 'npm' || '' }}
+          package-manager-cache: ${{ !inputs.head_sha }}
       # SMOKE_NPM_WRAPPER is an optional command prefix for npm (for example,
       # a registry-auth wrapper when running locally with act). Unset on hosted runners.
       - name: Install dependencies
