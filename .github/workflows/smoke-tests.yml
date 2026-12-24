@@ -8,9 +8,8 @@ on:
         type: string
         required: true
       phase:
-        description: Comma-separated phase IDs (empty runs all phases)
+        description: Phase number, comma-separated list, or range (empty runs all phases)
         type: string
-        required: true
   workflow_dispatch:
     inputs:
       phase:
