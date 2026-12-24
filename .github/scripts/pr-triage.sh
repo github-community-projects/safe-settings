@@ -8,7 +8,7 @@ pr_data() { gh api "repos/$GITHUB_REPOSITORY/pulls/$PR"; }
 sha() { [[ $1 =~ ^[0-9a-f]{40}$ ]]; }
 eligible() {
   jq -e --arg head "$2" '
-    .state == "open" and (.draft | not) and .head.sha == $head
+    .state == "open" and .head.sha == $head
     and (.head.repo != null)
     and ((.created_at | fromdateiso8601) > now - 30 * 86400)
     and all(.labels[]; .name != "triaged")

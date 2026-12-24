@@ -1134,9 +1134,9 @@ already using that app configuration or port 3000 before running.
 
 #### Automated PR triage
 
-**Actions → PR Triage** runs daily or on demand. It reviews open, non-draft
-fix PRs younger than 30 days without the `triaged` label and sends confirmed
-fixes to **PR Triage Validation**. The validation run updates the PR branch,
+**Actions → PR Triage** runs daily or on demand. It reviews open fix PRs,
+including drafts, younger than 30 days without the `triaged` label and sends
+confirmed fixes to **PR Triage Validation**. The validation run updates the PR branch,
 handles eligible fork CI approvals, checks CI, runs a security review, and
 selects smoke phases. Its job summaries include the tested SHA and an advisory
 `true`/`false` approval recommendation. It does not submit a PR approval,
