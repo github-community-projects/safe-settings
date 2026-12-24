@@ -32,6 +32,12 @@ safe-outputs:
     workflows: [pr-triage-validation]
     allowed-refs: [main-enterprise]
     max: 50
+  add-labels:
+    allowed: [triaged, "triage:not-confirmed"]
+    target: "*"
+    max: 50
+    max-labels: 2
+    create-if-missing: true
 ---
 
 # PR Triage
@@ -52,8 +58,14 @@ Only when both determinations are affirmative, call `pr_triage_validation`
 with `ref: main-enterprise` and `pr` and `head_sha` as strings copied from that
 candidate.
 Never dispatch a ref from the PR itself. The downstream workflow owns the
-ordered validation, smoke tests, and boolean recommendation. Do not post a
-PR approval, apply labels, or fix issues.
+ordered validation, smoke tests, boolean recommendation, and outcome labels for
+dispatched PRs. Do not post a PR approval or fix issues.
+
+When a candidate is not dispatched because the problem is unverified or not
+real, the PR is not a fix, or the fix is invalid, and its head SHA still matches
+the candidate, call `add_labels` for that PR with exactly `triaged` and
+`triage:not-confirmed`. Do not label dispatched, deferred, or changed-head PRs,
+or PRs you could not triage; they stay eligible for a later run.
 
 In the final run output, account for every candidate with its problem verdict,
 fix verdict, evidence, and dispatch status. For candidates not dispatched,

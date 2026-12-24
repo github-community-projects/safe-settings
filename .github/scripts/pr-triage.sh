@@ -316,11 +316,42 @@ EOF
   note ""
   note "- Decision model: \`$model\`"
   note "- Can approve: \`$decision\` (advisory; no PR approval submitted)"
+  output decision "$decision"
+}
+
+ensure_label() {
+  gh api "repos/$GITHUB_REPOSITORY/labels" -f name="$1" -f color="$2" -f description="$3" \
+    > /dev/null 2>&1 || gh api "repos/$GITHUB_REPOSITORY/labels/${1//:/%3A}" > /dev/null
+}
+
+label() {
+  local data outcome stale
+  [[ $DECISION == true || $DECISION == false ]] || fail 'Missing validation decision.'
+  data=$(pr_data)
+  if ! jq -e --arg head "${HEAD_SHA:-$REVIEWED_SHA}" \
+    '.state == "open" and .head.sha == $head and all(.labels[]; .name != "triaged")' \
+    <<< "$data" > /dev/null; then
+    note '- Labels: not applied; the PR closed, changed, or was already triaged during validation.'
+    return
+  fi
+  if [[ $DECISION == true ]]; then
+    outcome=triage:approve-recommended stale=triage:changes-needed
+  else
+    outcome=triage:changes-needed stale=triage:approve-recommended
+  fi
+  ensure_label triaged ededed 'Processed by PR Triage'
+  ensure_label triage:approve-recommended 0e8a16 'PR Triage validation recommends approval'
+  ensure_label triage:changes-needed d93f0b 'PR Triage validation found issues or missing evidence'
+  for name in "$stale" triage:not-confirmed; do
+    gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/${name//:/%3A}" > /dev/null 2>&1 || true
+  done
+  gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" -f 'labels[]=triaged' -f "labels[]=$outcome" > /dev/null
+  note "- Labels: \`triaged\`, \`$outcome\`"
 }
 
 [[ $PR =~ ^[1-9][0-9]*$ ]] && sha "$REVIEWED_SHA" || fail 'Invalid PR number or reviewed SHA.'
 case "$1" in
-  install|update|approve|checks|evidence|security|phases|coverage|report) "$1" ;;
+  install|update|approve|checks|evidence|security|phases|coverage|report|label) "$1" ;;
   smoke-gate) smoke_gate ;;
   *) fail 'Unknown PR triage step.' ;;
 esac

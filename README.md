@@ -1139,8 +1139,21 @@ including drafts, younger than 30 days without the `triaged` label and sends
 confirmed fixes to **PR Triage Validation**. The validation run updates the PR branch,
 handles eligible fork CI approvals, checks CI, runs a security review, and
 selects smoke phases. Its job summaries include the tested SHA and an advisory
-`true`/`false` approval recommendation. It does not submit a PR approval,
-apply `triaged`, or fix findings. Review findings in the run summaries.
+`true`/`false` approval recommendation. It does not submit a PR approval or
+fix findings. Review findings in the run summaries.
+
+Processed PRs receive `triaged`, which excludes them from later runs, plus one
+outcome label:
+
+| Label | Applied when |
+|---|---|
+| `triage:approve-recommended` | Validation completed and the recommendation is `true` |
+| `triage:changes-needed` | Validation ran and the recommendation is `false` |
+| `triage:not-confirmed` | Triage could not confirm the problem or the fix, so validation did not run |
+
+PRs whose head changed during processing, PRs deferred by the dispatch limit,
+and PRs that triage could not assess stay unlabeled for a later run. Remove
+`triaged` to re-triage a PR.
 Agentic Workflows allows at most 50 validation dispatches per triage run;
 the triage summary lists any qualifying PRs deferred by that limit.
 

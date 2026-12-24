@@ -121,6 +121,8 @@ jobs:
     needs: [update, approve-fork-ci, review, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      decision: ${{ steps.report.outputs.decision }}
     env:
       HEAD_SHA: ${{ needs.update.outputs.head }}
       BASE_SHA: ${{ needs.update.outputs.base }}
@@ -145,6 +147,7 @@ jobs:
           GH_TOKEN: ${{ secrets.PR_TRIAGE_ISSUES_TOKEN }}
         run: bash .github/scripts/pr-triage.sh coverage
       - name: Summarize validation and record the boolean decision
+        id: report
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
@@ -153,3 +156,24 @@ jobs:
           COVERAGE_ISSUE: ${{ steps.coverage.outputs.issue }}
           CLI_RESULT: ${{ steps.cli.outcome }}
         run: bash .github/scripts/pr-triage.sh report
+
+  label:
+    if: always() && needs.report.outputs.decision != ''
+    needs: [update, report]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    env:
+      HEAD_SHA: ${{ needs.update.outputs.head }}
+      DECISION: ${{ needs.report.outputs.decision }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Label the PR with the triage outcome
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/pr-triage.sh label
