@@ -1,6 +1,24 @@
 name: Smoke Tests
 
 on:
+  workflow_call:
+    inputs:
+      pr:
+        description: PR whose current head is being smoke tested
+        type: string
+        required: true
+      head_sha:
+        description: Reviewed and approved immutable head SHA
+        type: string
+        required: true
+      base_sha:
+        description: Immutable base SHA used for validation
+        type: string
+        required: true
+      phase:
+        description: Comma-separated phase IDs (empty runs all phases)
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       phase:
@@ -17,10 +35,12 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: smoke-tests
   cancel-in-progress: false
+  queue: max
 
 jobs:
   smoke-tests:
@@ -29,6 +49,25 @@ jobs:
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
+      - name: Confirm the approved PR revision is still current
+        if: inputs.pr != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          BASE_SHA: ${{ inputs.base_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ ! $PR =~ ^[1-9][0-9]*$ || ! $HEAD_SHA =~ ^[0-9a-f]{40}$ || ! $BASE_SHA =~ ^[0-9a-f]{40}$ ||
+                $GITHUB_REF != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo '::error::Invalid PR revision or untrusted workflow ref.'
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" |
+            jq -e --arg head "$HEAD_SHA" --arg base "$BASE_SHA" '
+              .state == "open" and (.draft | not) and .head.sha == $head and .base.sha == $base
+              and ((.created_at | fromdateiso8601) > now - 30 * 86400)
+              and all(.labels[]; .name != "triaged")' >/dev/null
       - name: Check interactive mode
         if: inputs.interactive
         run: |
@@ -36,12 +75,14 @@ jobs:
           exit 1
       - uses: actions/checkout@v6
         with:
+          ref: ${{ inputs.head_sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v6
         if: env.ACT != 'true'
         with:
           node-version-file: .nvmrc
-          cache: npm
+          cache: ${{ !inputs.pr && 'npm' || '' }}
+          package-manager-cache: ${{ !inputs.pr }}
       # SMOKE_NPM_WRAPPER is an optional command prefix for npm (for example,
       # a registry-auth wrapper when running locally with act). Unset on hosted runners.
       - name: Install dependencies

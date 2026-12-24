@@ -1132,6 +1132,42 @@ command to reach the npm registry, pass it as a prefix with
 `--env SMOKE_NPM_WRAPPER='<command> --'`. Stop any Safe Settings process
 already using that app configuration or port 3000 before running.
 
+#### Automated PR triage
+
+**Actions → PR Triage** runs daily or on demand. It reviews open, non-draft
+fix PRs younger than 30 days without the `triaged` label and sends confirmed
+fixes to **PR Triage Validation**. The validation run updates the PR branch,
+handles eligible fork CI approvals, checks CI, runs a security review, and
+selects smoke phases. Its job summaries include the tested SHA and an advisory
+`true`/`false` approval recommendation. It does not submit a PR approval,
+apply `triaged`, or fix findings. Review findings in the run summaries.
+Agentic Workflows allows at most 50 validation dispatches per triage run;
+the triage summary lists any qualifying PRs deferred by that limit.
+
+Configure these repository secrets before enabling triage:
+
+| Secret | Purpose |
+|---|---|
+| `COPILOT_GITHUB_TOKEN` | Copilot CLI inference, including `/security-review` and decision models |
+| `PR_TRIAGE_TOKEN` | Branch updates that trigger CI, Actions run approval, and environment policy reads. Scope it to this repository with Pull requests and Actions write, Contents read (Contents write if required by the update-branch endpoint for the credential type), and Environments read. |
+| `PR_TRIAGE_ISSUES_TOKEN` | Issue creation and assignment to Copilot. Use a credential for a user with Copilot coding agent access and repository Issues write permission. |
+
+For triage to run credentialed smoke tests, configure the `smoke-tests`
+environment to allow **only the default branch** using a custom deployment
+branch policy. Require maintainer reviewers, prevent self-review, and turn
+off administrator bypass. Keep the smoke credentials in that environment,
+not in repository or organization secrets. A reviewer must verify the
+requested PR revision before releasing the credentials: the trusted workflow
+checks out and executes that exact PR SHA, including from forks. Without
+these protections, automated smoke tests are blocked.
+
+Fork CI auto-approval is limited to the read-only Node CI and CodeQL workflows
+for an unambiguous PR head on the default base branch, with no changed
+workflow or local action files. It never approves deployment environments
+or release workflows. If no smoke phase applies, triage requests all phases
+and files a separate coverage issue for Copilot; an all-phase run alone does
+not establish targeted coverage.
+
 ### What it tests
 
 The smoke test runs the following phases:
