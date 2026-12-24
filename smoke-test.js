@@ -3014,7 +3014,7 @@ async function phase16RulesetNameResolution () {
       const d = await getRepoRulesetDetails(ORG, 'test', rs.id)
       const actors = (d && d.bypass_actors) || []
       const hasAdmin = actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === 5)
-      const hasMaintain = actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === 4)
+      const hasMaintain = actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === 2)
       return (hasAdmin && !hasMaintain) ? d : null
     }, { desc: 'ruleset to be updated with admin role (5) replacing maintain (2)', timeout: 90000 })
 
