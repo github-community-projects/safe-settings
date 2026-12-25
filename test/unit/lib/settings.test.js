@@ -825,6 +825,57 @@ repository:
   })
 
   // ────────────────────────────────────────────────────────────────────────
+  // child plugin order
+  // ────────────────────────────────────────────────────────────────────────
+  describe('child plugin order', () => {
+    const Archive = require('../../../lib/plugins/archive')
+    const sections = ['environments', 'labels', 'teams', 'collaborators']
+    let events
+    let spies
+
+    const syncRepo = repository => {
+      const settings = createSettings({ repository })
+      settings.subOrgConfigMap = null
+      settings.subOrgConfigs = {}
+      settings.repoConfigs = {}
+      jest.spyOn(settings, 'childPluginsList').mockReturnValue(sections.map(section => [Settings.PLUGINS[section], [], section]))
+      return settings.updateRepos({ owner: 'o', repo: 'r' }, false)
+    }
+
+    beforeEach(() => {
+      events = []
+      spies = sections.map(section => jest.spyOn(Settings.PLUGINS[section].prototype, 'sync').mockImplementation(async () => {
+        events.push(`${section} started`)
+        await new Promise(resolve => setImmediate(resolve))
+        events.push(`${section} done`)
+      }))
+      spies.push(jest.spyOn(Settings.PLUGINS.repository.prototype, 'sync').mockResolvedValue([]))
+      spies.push(jest.spyOn(Archive.prototype, 'getState').mockResolvedValue({ isArchived: false, shouldArchive: false, shouldUnarchive: false }))
+    })
+
+    afterEach(() => spies.forEach(spy => spy.mockRestore()))
+
+    it.each([
+      ['with a repository config', { name: 'r' }],
+      ['without a repository config', undefined]
+    ])('gives environment reviewers their repo access first, %s', async (_name, repository) => {
+      await syncRepo(repository)
+
+      expect(events.slice(0, 3)).toEqual(['labels started', 'teams started', 'collaborators started'])
+      expect(events.slice(-2)).toEqual(['environments started', 'environments done'])
+    })
+
+    it('still syncs environments when a team sync fails', async () => {
+      Settings.PLUGINS.teams.prototype.sync.mockRejectedValue(new Error('teams failed'))
+
+      await expect(syncRepo(undefined)).rejects.toThrow('teams failed')
+      await new Promise(resolve => setTimeout(resolve, 10))
+
+      expect(events).toContain('environments done')
+    })
+  })
+
+  // ────────────────────────────────────────────────────────────────────────
   // disable_plugins
   // ────────────────────────────────────────────────────────────────────────
   describe('disable_plugins', () => {
