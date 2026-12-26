@@ -262,4 +262,16 @@ describe('SettingsGenerator.findReposByProperty', () => {
     )
     expect(repos).toEqual(['repo-a', 'repo-b'])
   })
+
+  it('quotes property values that contain spaces', async () => {
+    const github = {
+      request: { endpoint: jest.fn().mockReturnValue({ url: 'endpoint' }) },
+      paginate: jest.fn().mockResolvedValue([])
+    }
+    const generator = makeGenerator(github)
+    await generator.findReposByProperty('Team', 'back end')
+    expect(github.request.endpoint).toHaveBeenCalledWith(
+      `/orgs/my-org/properties/values?repository_query=${encodeURIComponent('props.Team:"back end"')}`
+    )
+  })
 })
