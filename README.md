@@ -1132,6 +1132,87 @@ command to reach the npm registry, pass it as a prefix with
 `--env SMOKE_NPM_WRAPPER='<command> --'`. Stop any Safe Settings process
 already using that app configuration or port 3000 before running.
 
+#### Automated PR triage
+
+**Actions → PR Triage** runs daily or on demand. It reviews open fix PRs,
+including drafts, younger than 30 days without the `triaged` label and sends
+confirmed fixes to **PR Triage Validation**. Validation first requires a PR
+Triage run from the last 3 days, on the default branch and with threat
+detection passed, that dispatched the PR at the same SHA, so a manual dispatch
+without that verdict stops before changing anything. It then updates the PR
+branch, handles eligible fork CI approvals, waits for every reported check and
+every check required by the base branch's rulesets or branch protection, runs a
+security review of the PR diff, and selects smoke phases. Its job summaries
+include the tested SHA and an advisory `true`/`false` approval recommendation.
+Before recommending or labeling approval, it checks again that no check failed
+and no workflow run is awaiting approval. It does not submit a PR approval or
+fix findings. Review findings in the run summaries.
+
+Processed PRs receive `triaged`, which excludes them from later runs, plus one
+outcome label:
+
+| Label | Applied when |
+|---|---|
+| `triage:approve-recommended` | Validation completed and the recommendation is `true` |
+| `triage:changes-needed` | Validation found a merge conflict, a behind fork branch that disallows maintainer edits (the author must update it), failed checks, security findings, failed smoke tests, or no targeted smoke phase, or the decision model returned `false` |
+| `triage:not-confirmed` | Triage could not confirm the problem or the fix, so validation did not run |
+| `triage:needs-maintainer` | Workflow runs for the PR are awaiting approval that triage cannot give, for example because the PR changes workflow or local action files, changed files are binary or contain NUL bytes and need manual review, or the `smoke-tests` environment is missing secrets needed by the selected phases; validation stopped early |
+
+Labels are applied only after rechecking that the PR head, its base branch, and
+that branch's live tip are unchanged, and applying one outcome removes the
+others. PRs whose head or base changed during processing (including a
+retarget), PRs deferred by the dispatch limit, PRs that triage could not
+assess, and inconclusive validation (for example a download or token failure, a
+check timeout, an inconclusive security review, or a smoke workflow that was
+blocked, rejected, or failed during setup) stay unlabeled for a later run. Only
+a failed smoke test step counts as a smoke-test finding. Missing smoke secrets,
+including `GH_ENTERPRISE` and `SMOKE_APP_SLUGS` when Phase 17 is selected, are
+labeled `triage:needs-maintainer` instead of being retried daily.
+Remove `triaged` to re-triage a PR.
+Agentic Workflows allows at most 50 validation dispatches per triage run;
+the triage summary lists any qualifying PRs deferred by that limit.
+
+Configure these repository secrets before enabling triage:
+
+| Secret | Purpose |
+|---|---|
+| `COPILOT_GITHUB_TOKEN` | Copilot CLI inference, including `/security-review` and decision models |
+| `PR_TRIAGE_TOKEN` | Branch updates that trigger CI, Actions run approval, and environment policy reads. Scope it to this repository with Pull requests and Actions write, Contents read (Contents write if required by the update-branch endpoint for the credential type), and Environments read. |
+| `PR_TRIAGE_ISSUES_TOKEN` | Issue creation and assignment to Copilot. Use a credential for a user with Copilot coding agent access and repository Issues write permission. |
+
+For triage to run credentialed smoke tests, configure the `smoke-tests`
+environment to allow **only the default branch** using a custom deployment
+branch policy and require reviewers from a small, trusted list. Because those
+reviewers and repository administrators are trusted, self-review and
+administrator bypass may stay enabled. Keep the smoke credentials in that environment,
+not in repository or organization secrets. A reviewer must verify the
+requested PR revision before releasing the credentials: the trusted workflow
+checks out and executes that exact PR SHA, including from forks. PR Triage
+Validation confirms the PR is still eligible and unchanged in a separate job,
+without Copilot steps, just before requesting smoke tests. Selected phases are
+expanded with the phases that create the fixtures they depend on. The smoke workflow validates every reusable call and only accepts a pinned
+SHA from a default-branch caller. It runs the default branch's `smoke-test.js`
+with `node` against the PR's code, so the assertions and phase selection come
+from the default branch, and a run counts as passing only when the harness
+records that every planned phase completed with no failures. The PR's code
+still runs inside the harness and through `npm start`, so the security review
+and maintainer review remain the defense against a deliberately malicious PR. Without these protections, automated smoke tests are
+blocked.
+
+Fork CI auto-approval is limited to the read-only Node CI and CodeQL workflows
+for an unambiguous PR head on the default base branch, with no changed
+workflow or local action files. After a branch update, the new head must have
+exactly the tree of the expected merge of the reviewed SHA and base. It never
+approves deployment environments or release workflows. Runs it cannot approve,
+including runs that appear while validation waits for checks, are listed in the
+run summary, and the PR is labeled `triage:needs-maintainer` instead of waiting
+for checks that cannot report. After reviewing the PR and approving those runs, remove
+`triaged` to re-triage it. The security review
+sees only the precomputed PR diff with read-only file tools, and the PR's
+`.gitattributes` cannot hide changed lines from it. If no smoke phase applies, triage requests all phases
+and files a separate coverage issue for Copilot; an all-phase run alone does
+not establish targeted coverage.
+
 ### What it tests
 
 The smoke test runs the following phases:
@@ -1146,7 +1227,7 @@ The smoke test runs the following phases:
 | **Phase 5** | Creates a property-targeted suborg config, verifies suborg rulesets apply to two matching repos, then changes one repo's custom property and verifies the ruleset is removed only from the repo that no longer matches |
 | **Phase 6** | Archives `demo-repo-service1` and verifies the repo is archived |
 | **Phase 7** | Creates `demo-repo-service2` and verifies suborg rulesets are inherited |
-| **Phase 7b** | Tests external group team sync |
+| **Phase 7b** | Tests external group team sync (selecting Phase 7 also runs it) |
 | **Phase 8** | Creates org-level settings (custom repository roles + org rulesets) and verifies they are applied |
 | **Phase 10** | Validates `disable_plugins` — ensures disabled plugins are skipped |
 | **Phase 11** | Validates `additive_plugins` — verifies additive-mode plugin behaviour |
