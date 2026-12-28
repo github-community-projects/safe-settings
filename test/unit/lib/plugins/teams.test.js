@@ -338,6 +338,41 @@ describe('Teams', () => {
       expectTeamNotDeleted(securityManagerTeamName)
     })
 
+    it('leaves teams holding the "All-repository read" organization role untouched', async () => {
+      const allRepoReadRoleId = any.integer()
+      const allRepoReadTeamName = 'all-repo-readers'
+      github.rest.repos.listTeams.mockResolvedValue({
+        data: [
+          { id: any.integer(), slug: allRepoReadTeamName, name: 'All Repo Readers', permission: 'pull' },
+          { id: removedTeamId, slug: removedTeamName, permission: 'push' }
+        ]
+      })
+      const plugin = configure([])
+
+      when(github.paginate)
+        .calledWith(organizationRolesRoute, { org })
+        .mockResolvedValue({
+          roles: [
+            { id: securityManagerRoleId, name: 'Security Manager' },
+            { id: allRepoReadRoleId, name: 'All-repository read' },
+            { id: any.integer(), name: 'CI/CD admin' }
+          ]
+        })
+
+      when(github.paginate)
+        .calledWith(organizationRoleTeamsRoute, { org, role_id: securityManagerRoleId })
+        .mockResolvedValue({ teams: [] })
+
+      when(github.paginate)
+        .calledWith(organizationRoleTeamsRoute, { org, role_id: allRepoReadRoleId })
+        .mockResolvedValue({ teams: [{ slug: allRepoReadTeamName, name: 'All Repo Readers' }] })
+
+      await plugin.sync()
+
+      expectTeamDeleted(removedTeamName)
+      expectTeamNotDeleted(allRepoReadTeamName)
+    })
+
     it('does not add or update a security manager team even when it is listed in the config', async () => {
       const plugin = configure([
         { name: securityManagerTeamName, permission: 'pull' },
@@ -361,6 +396,36 @@ describe('Teams', () => {
         expect.objectContaining({ team_slug: securityManagerTeamName })
       )
       expectTeamNotDeleted(securityManagerTeamName)
+    })
+
+    it('keeps protections for discovered teams if a later organization role lookup fails', async () => {
+      const otherRoleId = securityManagerRoleId + 1
+      const plugin = configure([
+        { name: securityManagerTeamName, permission: 'pull' },
+        { name: updatedTeamName, permission: 'admin' }
+      ])
+
+      when(github.paginate)
+        .calledWith(organizationRolesRoute, { org })
+        .mockResolvedValue({
+          roles: [
+            { id: securityManagerRoleId, name: 'Security Manager' },
+            { id: otherRoleId, name: 'All-repository read' }
+          ]
+        })
+      when(github.paginate)
+        .calledWith(organizationRoleTeamsRoute, { org, role_id: securityManagerRoleId })
+        .mockResolvedValue({ teams: [{ slug: securityManagerTeamName, name: 'Security Managers' }] })
+      when(github.paginate)
+        .calledWith(organizationRoleTeamsRoute, { org, role_id: otherRoleId })
+        .mockRejectedValue({ status: 403 })
+
+      await plugin.sync()
+
+      const put = 'PUT /orgs/:owner/teams/:team_slug/repos/:owner/:repo'
+      expect(github.request).not.toHaveBeenCalledWith(put, expect.objectContaining({ team_slug: securityManagerTeamName }))
+      expect(github.request).toHaveBeenCalledWith(put, expect.objectContaining({ team_slug: updatedTeamName }))
+      expectNoTeamsDeleted()
     })
 
     it('emits an INFO nop command instead of managing a configured security manager team in nop mode', async () => {
@@ -781,6 +846,40 @@ describe('Teams', () => {
         'GET /orgs/{org}/teams/{team_slug}/external-groups',
         expect.anything()
       )
+    })
+  })
+
+  describe('nop mode with a delayed lookup', () => {
+    it('includes an addition whose team lookup resolves after a delay and makes no writes', async () => {
+      const repo = { owner: 'org', repo: 'test' }
+      const log = { debug: jest.fn(), info: jest.fn(), error: jest.fn() }
+      const errors = []
+      const gh = {
+        paginate: jest.fn(async route => {
+          if (route === gh.rest.repos.listTeams) return []
+          if (route === 'GET /orgs/{org}/organization-roles') return []
+          throw new Error(`Unexpected pagination route: ${route}`)
+        }),
+        rest: {
+          repos: { listTeams: jest.fn() },
+          teams: {
+            getByName: jest.fn(() => new Promise(resolve => setTimeout(() => resolve({ data: { id: 7, slug: 'late' } }), 50))),
+            create: jest.fn(),
+            addOrUpdateRepoPermissionsInOrg: Object.assign(jest.fn(), { endpoint: jest.fn().mockReturnValue({ url: 'endpoint', body: {} }) })
+          }
+        },
+        request: Object.assign(jest.fn(), { endpoint: jest.fn().mockReturnValue({ url: 'endpoint', body: {} }) })
+      }
+      const plugin = new Teams(true, gh, repo, [{ name: 'late', permission: 'push' }], log, errors)
+
+      const result = (await plugin.sync()).flat(Infinity)
+
+      expect(result).toHaveLength(2)
+      expect(result[1].action.msg).toBe('Add Teams to Repo')
+      expect(gh.rest.teams.addOrUpdateRepoPermissionsInOrg).not.toHaveBeenCalled()
+      expect(gh.rest.teams.create).not.toHaveBeenCalled()
+      expect(gh.request).not.toHaveBeenCalled()
+      expect(errors).toEqual([])
     })
   })
 })

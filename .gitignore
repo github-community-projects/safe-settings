@@ -129,6 +129,8 @@ npm-debug.log
 node_modules/
 private-key.pem
 *.env
+.env.*
+!.env.example
 *.pem
 .vscode
 yarn.lock
