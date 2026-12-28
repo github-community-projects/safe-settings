@@ -1,6 +1,22 @@
 name: Smoke Tests
 
 on:
+  workflow_call:
+    inputs:
+      head_sha:
+        description: Reviewed and approved immutable commit SHA to test
+        type: string
+        required: true
+      phase:
+        description: Phase number, comma-separated list, or range (empty runs all phases)
+        type: string
+    outputs:
+      config:
+        description: Outcome of the configuration check; empty if approval or caller validation stopped the job first
+        value: ${{ jobs.smoke-tests.outputs.config }}
+      tests:
+        description: Outcome of the smoke-test run step; empty if setup or approval stopped the job first
+        value: ${{ jobs.smoke-tests.outputs.tests }}
   workflow_dispatch:
     inputs:
       phase:
@@ -21,38 +37,52 @@ permissions:
 concurrency:
   group: smoke-tests
   cancel-in-progress: false
+  queue: max
 
 jobs:
   smoke-tests:
     runs-on: ubuntu-latest
     environment: smoke-tests
+    outputs:
+      config: ${{ steps.config.outcome }}
+      # A zero exit counts only with a complete result summary from the harness.
+      tests: ${{ steps.results.outcome == 'success' && 'success' || (steps.run.outcome == 'success' && 'failure' || steps.run.outcome) }}
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
+      # Callers own PR eligibility checks. This only ensures a pinned commit runs
+      # with smoke credentials when called from a default-branch workflow.
+      # In a reusable call, GITHUB_WORKFLOW_REF names the caller, so every call is
+      # validated, including one that passes an empty head_sha.
+      - name: Validate trusted caller and inputs
+        id: caller
+        env:
+          HEAD_SHA: ${{ inputs.head_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ ${GITHUB_WORKFLOW_REF%@*} == "$GITHUB_REPOSITORY/.github/workflows/smoke-tests.yml" ]]; then
+            echo 'called=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ ! $HEAD_SHA =~ ^[0-9a-f]{40}$ || $GITHUB_REF != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo '::error::Invalid commit SHA or untrusted workflow ref.'
+            exit 1
+          fi
+          echo 'called=true' >> "$GITHUB_OUTPUT"
       - name: Check interactive mode
         if: inputs.interactive
         run: |
           echo '::error::Interactive mode requires a terminal. Run node smoke-test.js --interactive directly.'
           exit 1
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        if: env.ACT != 'true'
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-      # SMOKE_NPM_WRAPPER is an optional command prefix for npm (for example,
-      # a registry-auth wrapper when running locally with act). Unset on hosted runners.
-      - name: Install dependencies
-        run: |
-          read -ra wrapper <<< "${SMOKE_NPM_WRAPPER:-}"
-          "${wrapper[@]}" npm ci
-      - name: Run smoke tests
+      # Configuration problems fail here, before the run step, so callers can
+      # tell them apart from failed tests.
+      - name: Check smoke-test configuration
+        id: config
         env: &smoke-env
           SMOKE_PHASE: ${{ inputs.phase }}
           SMOKE_VERBOSE: ${{ inputs.verbose && '1' || '' }}
           SMOKE_STATE_FILE: ${{ runner.temp }}/smoke-state.json
+          SMOKE_RESULT_FILE: ${{ runner.temp }}/smoke-result.json
           GH_ORG: ${{ secrets.GH_ORG }}
           APP_ID: ${{ secrets.APP_ID }}
           PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
@@ -74,16 +104,82 @@ jobs:
               exit 1
             fi
           done
-
+          # Phase 17 skips itself without these, so an explicit selection would pass untested.
+          if [[ -n "$SMOKE_PHASE" && ( -z "$GH_ENTERPRISE" || -z "$SMOKE_APP_SLUGS" ) ]]; then
+            IFS=, read -ra parts <<< "$SMOKE_PHASE"
+            for part in "${parts[@]}"; do
+              part=${part//[[:space:]]/}
+              [[ $part =~ ^([0-9]+)(-([0-9]+))?$ ]] || continue
+              lo=$((10#${BASH_REMATCH[1]}))
+              hi=$((10#${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}))
+              if ((lo <= 17 && 17 <= hi)); then
+                echo '::error::Phase 17 was selected, but GH_ENTERPRISE or SMOKE_APP_SLUGS is not configured.'
+                exit 1
+              fi
+            done
+          fi
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.caller.outputs.called == 'true' && inputs.head_sha || github.sha }}
+          persist-credentials: false
+      # A PR could rewrite the harness to pass without testing anything, so calls
+      # run the default branch's smoke-test.js against the PR's implementation.
+      - name: Check out the trusted smoke harness
+        if: steps.caller.outputs.called == 'true'
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          path: .smoke-harness
+          sparse-checkout: smoke-test.js
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Use the trusted smoke harness
+        if: steps.caller.outputs.called == 'true'
+        run: |
+          if ! cmp -s .smoke-harness/smoke-test.js smoke-test.js; then
+            echo '::notice::The PR changes smoke-test.js; running the default branch harness instead.'
+          fi
+          cp .smoke-harness/smoke-test.js smoke-test.js
+          rm -rf .smoke-harness
+      - uses: actions/setup-node@v6
+        if: env.ACT != 'true'
+        with:
+          node-version-file: .nvmrc
+          cache: ${{ !inputs.head_sha && 'npm' || '' }}
+          package-manager-cache: ${{ !inputs.head_sha }}
+      # SMOKE_NPM_WRAPPER is an optional command prefix for npm (for example,
+      # a registry-auth wrapper when running locally with act). Unset on hosted runners.
+      - name: Install dependencies
+        run: |
+          read -ra wrapper <<< "${SMOKE_NPM_WRAPPER:-}"
+          "${wrapper[@]}" npm ci
+      - name: Run smoke tests
+        id: run
+        env: *smoke-env
+        run: |
           args=()
           if [[ -n "$SMOKE_PHASE" ]]; then
             args+=(--phase "$SMOKE_PHASE")
           fi
           # The smoke runner requires the file, but credentials stay in the step environment.
           touch .env
-          read -ra wrapper <<< "${SMOKE_NPM_WRAPPER:-}"
+          # Run the harness directly so a PR's package.json script cannot replace it.
           # exec so cancellation signals reach smoke-test.js, which stops Safe Settings.
-          exec "${wrapper[@]}" npm run smoke-test -- "${args[@]}"
+          exec node smoke-test.js "${args[@]}"
+      - name: Verify the smoke result summary
+        id: results
+        if: steps.run.outcome == 'success'
+        env:
+          SMOKE_RESULT_FILE: ${{ runner.temp }}/smoke-result.json
+        run: |
+          if ! jq -e '
+            (.planned | type == "array" and length > 1) and .completed == .planned
+            and .failed == 0 and .passed > 0
+          ' "$SMOKE_RESULT_FILE" > /dev/null 2>&1; then
+            echo '::error::The smoke run exited successfully without completing every planned phase.'
+            exit 1
+          fi
+          jq -r '"Completed \(.completed | length) phases: \(.passed) passed, \(.failed) failed."' "$SMOKE_RESULT_FILE"
       # Cancelling stops the smoke runner before its own teardown. Restore the test
       # org (including Phase 17 app selections) from the persisted state file
       # while this job still holds the concurrency group.
@@ -96,8 +192,7 @@ jobs:
             exit 0
           fi
           touch .env
-          read -ra wrapper <<< "${SMOKE_NPM_WRAPPER:-}"
-          "${wrapper[@]}" npm run smoke-test -- --teardown-only
+          node smoke-test.js --teardown-only
       - name: Preserve unfinished cleanup state
         if: always() && env.ACT != 'true'
         uses: actions/upload-artifact@v4
