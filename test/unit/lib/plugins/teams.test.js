@@ -428,6 +428,56 @@ describe('Teams', () => {
       expectNoTeamsDeleted()
     })
 
+    it('looks up organization roles and their teams once across repos sharing the github client', async () => {
+      when(github.paginate)
+        .calledWith(organizationRolesRoute, { org })
+        .mockResolvedValue({ roles: [{ id: securityManagerRoleId, name: 'Security Manager' }] })
+      when(github.paginate)
+        .calledWith(organizationRoleTeamsRoute, { org, role_id: securityManagerRoleId })
+        .mockResolvedValue({ teams: [{ slug: securityManagerTeamName, name: 'Security Managers' }] })
+
+      const config = [
+        { name: unchangedTeamName, permission: 'push' },
+        { name: removedTeamName, permission: 'push' },
+        { name: updatedTeamName, permission: 'pull' }
+      ]
+      const log = { debug: jest.fn(), error: console.error }
+      const plugins = ['test', 'other'].map(repo => new Teams(undefined, github, { owner: org, repo }, config, log, []))
+
+      await Promise.all(plugins.map(plugin => plugin.sync()))
+
+      const lookups = route => github.paginate.mock.calls.filter(call => call[0] === route)
+      expect(lookups(organizationRolesRoute)).toHaveLength(1)
+      expect(lookups(organizationRoleTeamsRoute)).toHaveLength(1)
+      expectNoTeamsDeleted()
+    })
+
+    it('retries the organization role lookup for the next repo after it fails', async () => {
+      when(github.paginate)
+        .calledWith(organizationRolesRoute, { org })
+        .mockRejectedValueOnce({ status: 500 })
+        .mockResolvedValue({ roles: [{ id: securityManagerRoleId, name: 'Security Manager' }] })
+      when(github.paginate)
+        .calledWith(organizationRoleTeamsRoute, { org, role_id: securityManagerRoleId })
+        .mockResolvedValue({ teams: [{ slug: securityManagerTeamName, name: 'Security Managers' }] })
+
+      const log = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() }
+      const config = [{ name: unchangedTeamName, permission: 'push' }, { name: updatedTeamName, permission: 'pull' }]
+      const first = new Teams(undefined, github, { owner: org, repo: 'test' }, config, log, [])
+      const second = new Teams(undefined, github, { owner: org, repo: 'other' }, config, log, [])
+
+      await first.sync()
+      expectNoTeamsDeleted()
+
+      await second.sync()
+      expect(github.paginate.mock.calls.filter(call => call[0] === organizationRolesRoute)).toHaveLength(2)
+      expect(github.request).toHaveBeenCalledWith(
+        'DELETE /orgs/:owner/teams/:team_slug/repos/:owner/:repo',
+        { org, owner: org, repo: 'other', team_slug: removedTeamName }
+      )
+      expectTeamNotDeleted(securityManagerTeamName)
+    })
+
     it('emits an INFO nop command instead of managing a configured security manager team in nop mode', async () => {
       const log = { debug: jest.fn(), error: jest.fn(), warn: jest.fn() }
       const plugin = new Teams(true, github, { owner: org, repo: 'test' }, [
