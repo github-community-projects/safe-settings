@@ -10,6 +10,7 @@ permissions:
   issues: read
   pull-requests: read
 checkout: false
+timeout-minutes: 60
 network:
   allowed:
     - github
@@ -46,6 +47,8 @@ safe-outputs:
       description: Label a PR whose problem or fix could not be confirmed, if it is unchanged since review
       runs-on: ubuntu-latest
       output: Rejection labels processed.
+      # Custom safe-output jobs default to one call per run.
+      max: 50
       permissions:
         contents: read
         issues: write
