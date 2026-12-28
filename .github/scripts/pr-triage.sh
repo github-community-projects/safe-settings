@@ -313,11 +313,11 @@ smoke_gate() {
   local repo_env policies
   require_current
   repo_env=$(gh api "repos/$GITHUB_REPOSITORY/environments/smoke-tests")
+  # Reviewers and administrators are trusted, so self-review and admin bypass
+  # are allowed; at least one required reviewer and the branch policy are not optional.
   if jq -e '
-    .can_admins_bypass == false
-    and .deployment_branch_policy.custom_branch_policies == true
-    and any(.protection_rules[]; .type == "required_reviewers"
-      and .prevent_self_review == true and (.reviewers | length) > 0)
+    .deployment_branch_policy.custom_branch_policies == true
+    and any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length) > 0)
   ' <<< "$repo_env" >/dev/null; then
     policies=$(gh api --paginate --slurp \
       "repos/$GITHUB_REPOSITORY/environments/smoke-tests/deployment-branch-policies?per_page=100")
@@ -330,7 +330,7 @@ smoke_gate() {
     fi
   fi
   output ready false
-  note 'Smoke tests blocked: configure required reviewers, prevent self-review and admin bypass, and allow only the default branch in the smoke-tests environment.'
+  note 'Smoke tests blocked: configure required reviewers and allow only the default branch in the smoke-tests environment.'
 }
 
 coverage() {

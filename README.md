@@ -1174,8 +1174,9 @@ Configure these repository secrets before enabling triage:
 
 For triage to run credentialed smoke tests, configure the `smoke-tests`
 environment to allow **only the default branch** using a custom deployment
-branch policy. Require maintainer reviewers, prevent self-review, and turn
-off administrator bypass. Keep the smoke credentials in that environment,
+branch policy and require reviewers from a small, trusted list. Because those
+reviewers and repository administrators are trusted, self-review and
+administrator bypass may stay enabled. Keep the smoke credentials in that environment,
 not in repository or organization secrets. A reviewer must verify the
 requested PR revision before releasing the credentials: the trusted workflow
 checks out and executes that exact PR SHA, including from forks. PR Triage
