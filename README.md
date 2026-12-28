@@ -1169,6 +1169,10 @@ a failed smoke test step counts as a smoke-test finding. Missing smoke secrets,
 including `GH_ENTERPRISE` and `SMOKE_APP_SLUGS` when Phase 17 is selected, are
 labeled `triage:needs-maintainer` instead of being retried daily.
 Remove `triaged` to re-triage a PR.
+The triage agent reads GitHub content at `min-integrity: unapproved`, so it
+sees PRs and comments from contributors and first-time contributors but not
+from first-time GitHub users (`FIRST_TIMER`) or authors with no association
+(`NONE`). Those PRs are left out of the candidate list and need manual triage.
 Agentic Workflows allows at most 50 validation dispatches per triage run;
 the triage summary lists any qualifying PRs deferred by that limit.
 

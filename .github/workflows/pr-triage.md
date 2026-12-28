@@ -18,6 +18,9 @@ tools:
   github:
     mode: gh-proxy
     toolsets: [issues, pull_requests, repos]
+    # Triage must read external contributors' PRs, which the public-repo default
+    # (approved) filters out. Content from FIRST_TIMER and NONE authors stays hidden.
+    min-integrity: unapproved
 steps:
   - name: Enumerate open pull requests
     env:
@@ -37,13 +40,17 @@ steps:
         | sort_by(.created_at) | reverse | [.[]
         | select(all(.labels[]; .name != "triaged"))
         | {number, sha: .head.sha, base_ref: .base.ref, draft}]' /tmp/gh-aw/prs/*.json > /tmp/gh-aw/prs/candidates.json
-      # Record each base branch's live tip; the PR API's base.sha can lag.
+      # Record each base branch's live tip; the PR API's base.sha can lag. Skip
+      # PRs whose base tip cannot be read rather than failing the whole run.
       tips='{}'
       while IFS= read -r ref; do
-        tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$ref" --jq .object.sha)
-        tips=$(jq -c --arg ref "$ref" --arg tip "$tip" '.[$ref] = $tip' <<< "$tips")
+        if tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$ref" --jq .object.sha) && [[ $tip =~ ^[0-9a-f]{40}$ ]]; then
+          tips=$(jq -c --arg ref "$ref" --arg tip "$tip" '.[$ref] = $tip' <<< "$tips")
+        else
+          echo "::warning::Skipping PRs based on $ref: its tip could not be read."
+        fi
       done < <(jq -r '[.[].base_ref] | unique[]' /tmp/gh-aw/prs/candidates.json)
-      jq --argjson tips "$tips" 'map(. + {base_sha: $tips[.base_ref]})' \
+      jq --argjson tips "$tips" 'map(select($tips[.base_ref]) | . + {base_sha: $tips[.base_ref]})' \
         /tmp/gh-aw/prs/candidates.json > /tmp/gh-aw/data/candidates.json
 safe-outputs:
   # Fail detection on threats or detector errors so no output is applied.
