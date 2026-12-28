@@ -1152,6 +1152,7 @@ outcome label:
 | `triage:approve-recommended` | Validation completed and the recommendation is `true` |
 | `triage:changes-needed` | Validation found a merge conflict, failed checks, security findings, failed smoke tests, or no targeted smoke phase, or the decision model returned `false` |
 | `triage:not-confirmed` | Triage could not confirm the problem or the fix, so validation did not run |
+| `triage:needs-maintainer` | Fork workflow runs for the PR are awaiting approval that triage cannot give, for example because the PR changes workflow or local action files; validation stopped before checks |
 
 Labels are applied only after rechecking that the PR head and the live base
 branch are unchanged, and applying one outcome removes the others. PRs whose
@@ -1188,7 +1189,10 @@ Fork CI auto-approval is limited to the read-only Node CI and CodeQL workflows
 for an unambiguous PR head on the default base branch, with no changed
 workflow or local action files. After a branch update, the new head must have
 exactly the tree of the expected merge of the reviewed SHA and base. It never
-approves deployment environments or release workflows. The security review
+approves deployment environments or release workflows. Runs it cannot approve are listed in the run summary,
+and the PR is labeled `triage:needs-maintainer` instead of waiting for checks
+that cannot report. After reviewing the PR and approving those runs, remove
+`triaged` to re-triage it. The security review
 sees only the precomputed PR diff with read-only file tools, and the PR's
 `.gitattributes` cannot hide changed lines from it. If no smoke phase applies, triage requests all phases
 and files a separate coverage issue for Copilot; an all-phase run alone does

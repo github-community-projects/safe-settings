@@ -113,11 +113,12 @@ update() {
 }
 
 approve() {
-  local data files count fork branch owner peers runs matching run_id path skipped=0
+  local data files count fork branch owner peers runs matching run_id path withheld='' pending=0
   local handled=' '
   require_current
   data=$(pr_data)
   fork=$(jq -er --arg repo "$GITHUB_REPOSITORY" 'select(.head.repo.full_name != $repo) | .head.repo.id' <<< "$data") || {
+    output result not-needed
     note 'Fork CI approval not needed for a same-repository PR.'
     return
   }
@@ -130,24 +131,23 @@ approve() {
       [ .filename, .previous_filename // "" ] | all(.[];
         ascii_downcase | test("^\\.github/(workflows|actions)(/|$)") | not))
   ' <<< "$files" > /dev/null; then
-    note 'Fork CI auto-approval withheld: Actions files changed or the file list is incomplete.'
-    return
+    withheld='Actions files changed or the file list is incomplete'
+  elif ! jq -e --arg ref "$GITHUB_REF_NAME" '.base.ref == $ref' <<< "$data" > /dev/null; then
+    withheld='the base is not the trusted default branch'
+  else
+    peers=$(gh api --paginate --slurp --method GET "repos/$GITHUB_REPOSITORY/pulls" \
+      -f state=all -f head="$owner:$branch" -F per_page=100)
+    if ! jq -e --arg head "$HEAD_SHA" --argjson pr "$PR" '
+      [.[][] | select(.head.sha == $head) | .number] == [$pr]
+    ' <<< "$peers" >/dev/null; then
+      withheld='the head commit cannot be associated with only this PR'
+    fi
   fi
-  if ! jq -e --arg ref "$GITHUB_REF_NAME" '.base.ref == $ref' <<< "$data" > /dev/null; then
-    note 'Fork CI auto-approval withheld: the base is not the trusted default branch.'
-    return
-  fi
-  peers=$(gh api --paginate --slurp --method GET "repos/$GITHUB_REPOSITORY/pulls" \
-    -f state=all -f head="$owner:$branch" -F per_page=100)
-  if ! jq -e --arg head "$HEAD_SHA" --argjson pr "$PR" '
-    [.[][] | select(.head.sha == $head) | .number] == [$pr]
-  ' <<< "$peers" >/dev/null; then
-    note 'Fork CI auto-approval withheld: the head commit cannot be associated with only this PR.'
-    return
-  fi
+  if [[ -n $withheld ]]; then note "Fork CI auto-approval withheld: $withheld."; fi
 
   # GitHub can take time to create runs after update-branch. Never approve
   # environment deployments, or runs outside the two trusted CI workflows.
+  # Runs that stay pending need a maintainer; their checks would never report.
   for ((i=0; i<3; i++)); do
     require_current
     runs=$(gh api --paginate --slurp --method GET "repos/$GITHUB_REPOSITORY/actions/runs" \
@@ -160,8 +160,9 @@ approve() {
     ' <<< "$runs")
     while IFS=$'\t' read -r run_id path; do
       [[ $run_id =~ ^[0-9]+$ && $handled != *" $run_id "* ]] || continue
-      case "$path" in
-        .github/workflows/node-ci.yml|.github/workflows/advanced-codeql.yml)
+      handled+="$run_id "
+      case "$withheld:$path" in
+        :.github/workflows/node-ci.yml|:.github/workflows/advanced-codeql.yml)
           require_current
           if gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/approve" > /dev/null; then
             note "- Approved fork workflow run [$run_id]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id)."
@@ -172,14 +173,22 @@ approve() {
             fail "Unable to approve fork workflow run $run_id."
           fi
           ;;
-        *) skipped=1 ;;
+        *)
+          pending=1
+          note "- Fork workflow run [$run_id]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id) (\`$path\`) needs maintainer approval."
+          ;;
       esac
-      handled+="$run_id "
     done <<< "$matching"
     if ((i < 2)); then sleep 20; fi
   done
-  if ((skipped)); then note 'Other fork workflows awaiting approval were left for a maintainer.'; fi
-  note 'Finished checking allowlisted fork CI runs for this SHA.'
+  require_current
+  if ((pending)); then
+    output result needs-maintainer
+    note 'Maintainer action needed: review the PR and approve its pending workflow runs, then remove `triaged` to re-triage it.'
+  else
+    output result clear
+    note 'Finished checking allowlisted fork CI runs for this SHA.'
+  fi
 }
 
 required_checks() {
@@ -348,7 +357,7 @@ report() {
 Trusted validation results for PR #$PR
 - Initial problem/fix validation: dispatched for verification
 - Updated head: ${HEAD_SHA:-unavailable} (branch update: $UPDATE_RESULT ${UPDATE_OUTCOME:-})
-- Fork CI approval job: $FORK_CI_RESULT
+- Fork CI approval job: $FORK_CI_RESULT (${FORK_CI_OUTCOME:-not completed})
 - Checks, security review and phase selection job: $REVIEW_RESULT (checks: ${CHECKS_OUTCOME:-not completed})
 - Security review: ${SECURITY_RESULT:-not completed}
 - Smoke-test environment gate: $GATE_RESULT (ready: ${SMOKE_READY:-false})
@@ -367,7 +376,9 @@ EOF
   # Only conclusive outcomes are labeled. Transient, inconclusive, or stale
   # validation stays `incomplete` so a later run retries the PR.
   if [[ $fresh == true ]]; then
-    if [[ ${UPDATE_OUTCOME:-} == conflict || ${CHECKS_OUTCOME:-} == failed ||
+    if [[ $FORK_CI_RESULT == success && ${FORK_CI_OUTCOME:-} == needs-maintainer ]]; then
+      decision=needs-maintainer
+    elif [[ ${UPDATE_OUTCOME:-} == conflict || ${CHECKS_OUTCOME:-} == failed ||
       ${SECURITY_RESULT:-} == findings || $SMOKE_RESULT == failure ]]; then
       decision=false
     elif [[ $UPDATE_RESULT == success && $FORK_CI_RESULT == success && $REVIEW_RESULT == success &&
@@ -383,7 +394,11 @@ EOF
   fi
   note ""
   note "- Decision model: \`$model\`"
-  note "- Can approve: \`$decision\` (advisory; no PR approval submitted)"
+  if [[ $decision == needs-maintainer ]]; then
+    note '- Can approve: `false` (maintainer must approve pending fork workflow runs before validation can continue)'
+  else
+    note "- Can approve: \`$decision\` (advisory; no PR approval submitted)"
+  fi
   output decision "$decision"
 }
 
@@ -400,9 +415,10 @@ apply_outcome() {
     triage:approve-recommended) ensure_label "$outcome" 0e8a16 'PR Triage validation recommends approval' ;;
     triage:changes-needed) ensure_label "$outcome" d93f0b 'PR Triage validation found issues or missing evidence' ;;
     triage:not-confirmed) ensure_label "$outcome" fbca04 'PR Triage could not confirm the problem or the fix' ;;
+    triage:needs-maintainer) ensure_label "$outcome" 5319e7 'Fork workflow runs need maintainer approval before PR Triage can validate' ;;
     *) fail "Unknown triage outcome: $outcome" ;;
   esac
-  for name in triage:approve-recommended triage:changes-needed triage:not-confirmed; do
+  for name in triage:approve-recommended triage:changes-needed triage:not-confirmed triage:needs-maintainer; do
     [[ $name == "$outcome" ]] && continue
     gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/${name//:/%3A}" > /dev/null 2>&1 || true
   done
@@ -411,13 +427,18 @@ apply_outcome() {
 }
 
 label() {
-  [[ $DECISION == true || $DECISION == false ]] || fail 'Missing conclusive validation decision.'
+  local outcome
+  case "$DECISION" in
+    true) outcome=triage:approve-recommended ;;
+    false) outcome=triage:changes-needed ;;
+    needs-maintainer) outcome=triage:needs-maintainer ;;
+    *) fail 'Missing conclusive validation decision.' ;;
+  esac
   if ! current; then
     note '- Labels: not applied; the PR or its base changed, closed, or was triaged during validation.'
     return
   fi
-  if [[ $DECISION == true ]]; then apply_outcome triage:approve-recommended
-  else apply_outcome triage:changes-needed; fi
+  apply_outcome "$outcome"
 }
 
 # Label a PR the triage agent did not confirm, only if it is still eligible at
