@@ -33,6 +33,7 @@ jobs:
     outputs:
       head: ${{ steps.update.outputs.head }}
       base: ${{ steps.update.outputs.base }}
+      base_ref: ${{ steps.update.outputs.base_ref }}
       result: ${{ steps.update.outputs.result }}
     steps:
       - uses: actions/checkout@v6
@@ -53,6 +54,7 @@ jobs:
     env:
       HEAD_SHA: ${{ needs.update.outputs.head }}
       BASE_SHA: ${{ needs.update.outputs.base }}
+      BASE_REF: ${{ needs.update.outputs.base_ref }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -70,6 +72,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
+      actions: read
       contents: read
       pull-requests: read
       checks: read
@@ -77,8 +80,10 @@ jobs:
     env:
       HEAD_SHA: ${{ needs.update.outputs.head }}
       BASE_SHA: ${{ needs.update.outputs.base }}
+      BASE_REF: ${{ needs.update.outputs.base_ref }}
     outputs:
       checks: ${{ steps.checks.outputs.result }}
+      evidence: ${{ steps.evidence.outputs.result }}
       phase: ${{ steps.phases.outputs.phase }}
       security: ${{ steps.security.outputs.status }}
     steps:
@@ -92,7 +97,8 @@ jobs:
         run: bash .github/scripts/pr-triage.sh checks
       - name: Install Copilot CLI
         run: bash .github/scripts/pr-triage.sh install
-      - name: Fetch review evidence without checking out PR files
+      - id: evidence
+        name: Fetch review evidence without checking out PR files
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/pr-triage.sh evidence
@@ -116,6 +122,7 @@ jobs:
     env:
       HEAD_SHA: ${{ needs.update.outputs.head }}
       BASE_SHA: ${{ needs.update.outputs.base }}
+      BASE_REF: ${{ needs.update.outputs.base_ref }}
     outputs:
       ready: ${{ steps.gate.outputs.ready }}
     steps:
@@ -146,16 +153,20 @@ jobs:
     env:
       HEAD_SHA: ${{ needs.update.outputs.head }}
       BASE_SHA: ${{ needs.update.outputs.base }}
+      BASE_REF: ${{ needs.update.outputs.base_ref }}
       UPDATE_RESULT: ${{ needs.update.result }}
       UPDATE_OUTCOME: ${{ needs.update.outputs.result }}
       FORK_CI_RESULT: ${{ needs.approve-fork-ci.result }}
       FORK_CI_OUTCOME: ${{ needs.approve-fork-ci.outputs.result }}
       REVIEW_RESULT: ${{ needs.review.result }}
       CHECKS_OUTCOME: ${{ needs.review.outputs.checks }}
+      EVIDENCE_OUTCOME: ${{ needs.review.outputs.evidence }}
       SECURITY_RESULT: ${{ needs.review.outputs.security }}
       GATE_RESULT: ${{ needs.gate.result }}
       SMOKE_READY: ${{ needs.gate.outputs.ready }}
       SMOKE_RESULT: ${{ needs.smoke.result }}
+      SMOKE_CONFIG: ${{ needs.smoke.outputs.config }}
+      SMOKE_TESTS: ${{ needs.smoke.outputs.tests }}
       PHASE: ${{ needs.review.outputs.phase }}
     steps:
       - uses: actions/checkout@v6
@@ -193,6 +204,7 @@ jobs:
     env:
       HEAD_SHA: ${{ needs.update.outputs.head }}
       BASE_SHA: ${{ needs.update.outputs.base }}
+      BASE_REF: ${{ needs.update.outputs.base_ref }}
       DECISION: ${{ needs.report.outputs.decision }}
     steps:
       - uses: actions/checkout@v6

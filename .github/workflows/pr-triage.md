@@ -36,7 +36,15 @@ steps:
       jq -s --argjson cutoff "$cutoff" '[.[][] | select((.created_at | fromdateiso8601) > $cutoff)]
         | sort_by(.created_at) | reverse | [.[]
         | select(all(.labels[]; .name != "triaged"))
-        | {number, sha: .head.sha, draft}]' /tmp/gh-aw/prs/*.json > /tmp/gh-aw/data/candidates.json
+        | {number, sha: .head.sha, base_ref: .base.ref, draft}]' /tmp/gh-aw/prs/*.json > /tmp/gh-aw/prs/candidates.json
+      # Record each base branch's live tip; the PR API's base.sha can lag.
+      tips='{}'
+      while IFS= read -r ref; do
+        tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$ref" --jq .object.sha)
+        tips=$(jq -c --arg ref "$ref" --arg tip "$tip" '.[$ref] = $tip' <<< "$tips")
+      done < <(jq -r '[.[].base_ref] | unique[]' /tmp/gh-aw/prs/candidates.json)
+      jq --argjson tips "$tips" 'map(. + {base_sha: $tips[.base_ref]})' \
+        /tmp/gh-aw/prs/candidates.json > /tmp/gh-aw/data/candidates.json
 safe-outputs:
   # Fail detection on threats or detector errors so no output is applied.
   threat-detection:
@@ -66,19 +74,28 @@ safe-outputs:
           description: Head SHA copied from the candidate list
           required: true
           type: string
+        base_ref:
+          description: Base branch copied from the candidate list
+          required: true
+          type: string
+        base_sha:
+          description: Base SHA copied from the candidate list
+          required: true
+          type: string
       steps:
         - uses: actions/checkout@v6
           with:
             persist-credentials: false
-        - name: Label unconfirmed PRs that are still at the reviewed SHA
+        - name: Label unconfirmed PRs whose head and base are unchanged since review
           env:
             GH_TOKEN: ${{ github.token }}
           run: |
             set -euo pipefail
             status=0
-            while IFS=$'\t' read -r pr head_sha; do
-              PR=$pr REVIEWED_SHA=$head_sha bash .github/scripts/pr-triage.sh reject || status=1
-            done < <(jq -r '.items[] | select(.type == "reject_pr") | [.pr, .head_sha] | @tsv' "$GH_AW_AGENT_OUTPUT")
+            while IFS=$'\t' read -r pr head_sha base_ref base_sha; do
+              PR=$pr REVIEWED_SHA=$head_sha BASE_REF=$base_ref BASE_SHA=$base_sha \
+                bash .github/scripts/pr-triage.sh reject || status=1
+            done < <(jq -r '.items[] | select(.type == "reject_pr") | [.pr, .head_sha, .base_ref, .base_sha] | @tsv' "$GH_AW_AGENT_OUTPUT")
             exit "$status"
 ---
 
@@ -105,9 +122,9 @@ dispatched PRs. Do not post a PR approval or fix issues.
 
 When a candidate is not dispatched because the problem is unverified or not
 real, the PR is not a fix, or the fix is invalid, and its head SHA still matches
-the candidate, call `reject_pr` with `pr` and `head_sha` as strings copied from
-that candidate. A deterministic job labels the PR only if it is still unchanged
-at that SHA. Do not call it for dispatched, deferred, or changed-head PRs, or
+the candidate, call `reject_pr` with `pr`, `head_sha`, `base_ref` and
+`base_sha` as strings copied from that candidate. A deterministic job labels
+the PR only if its head, base branch and base SHA are still unchanged. Do not call it for dispatched, deferred, or changed-head PRs, or
 PRs you could not triage; they stay eligible for a later run.
 
 In the final run output, account for every candidate with its problem verdict,

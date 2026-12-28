@@ -20,11 +20,13 @@ current() {
   local data base
   data=$(pr_data) || return 1
   eligible "$data" "$HEAD_SHA" || return 1
-  base=$(base_tip "$(jq -r .base.ref <<< "$data")") || return 1
+  # Retargeting to another branch at the same commit changes the rules that apply.
+  jq -e --arg ref "${BASE_REF:-}" '.base.ref == $ref' <<< "$data" > /dev/null || return 1
+  base=$(base_tip "$BASE_REF") || return 1
   [[ $base == "$BASE_SHA" ]]
 }
 require_current() {
-  current || fail "PR #$PR is no longer eligible or its base/head SHA changed."
+  current || fail "PR #$PR is no longer eligible or its base branch, base SHA or head SHA changed."
 }
 copilot_cli() {
   copilot --no-auto-update --no-custom-instructions --disable-builtin-mcps --silent "$@"
@@ -66,10 +68,11 @@ verify_merge() {
 }
 
 update() {
-  local data base head comparison parents
+  local data base base_ref head comparison parents
   data=$(pr_data)
   eligible "$data" "$REVIEWED_SHA" || fail "PR #$PR is no longer eligible at the reviewed SHA."
-  base=$(base_tip "$(jq -er '.base.ref' <<< "$data")")
+  base_ref=$(jq -er '.base.ref' <<< "$data")
+  base=$(base_tip "$base_ref")
   sha "$base" || fail 'Invalid base SHA.'
   comparison=$(gh api "repos/$GITHUB_REPOSITORY/compare/$base...$REVIEWED_SHA" --jq .status)
   case "$comparison" in
@@ -77,11 +80,23 @@ update() {
     behind|diverged)
       if ! gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/update-branch" \
         -f expected_head_sha="$REVIEWED_SHA" > /dev/null; then
-        if pr_data | jq -e '.mergeable_state == "dirty"' > /dev/null; then
+        data=$(pr_data)
+        if jq -e '.mergeable_state == "dirty"' <<< "$data" > /dev/null; then
           output result conflict
           output head "$REVIEWED_SHA"
           output base "$base"
+          output base_ref "$base_ref"
           fail 'The PR has merge conflicts with its base branch.'
+        fi
+        # The base repository's token cannot push to a fork that disallows maintainer edits.
+        if jq -e --arg repo "$GITHUB_REPOSITORY" \
+          '.head.repo.full_name != $repo and .maintainer_can_modify != true' <<< "$data" > /dev/null; then
+          output result author-action
+          output head "$REVIEWED_SHA"
+          output base "$base"
+          output base_ref "$base_ref"
+          note 'Author action needed: update the branch from its base, or allow edits by maintainers.'
+          fail 'The fork disallows maintainer edits, so the branch cannot be updated.'
         fi
         fail 'Unable to update the PR branch.'
       fi
@@ -106,10 +121,11 @@ update() {
       ;;
     *) fail "Unexpected branch comparison status: $comparison" ;;
   esac
-  HEAD_SHA=$head BASE_SHA=$base require_current
+  HEAD_SHA=$head BASE_SHA=$base BASE_REF=$base_ref require_current
   output result updated
   output head "$head"
   output base "$base"
+  output base_ref "$base_ref"
 }
 
 approve() {
@@ -192,23 +208,34 @@ approve() {
 }
 
 required_checks() {
-  {
-    gh api --paginate "repos/$GITHUB_REPOSITORY/rules/branches/$1" \
-      --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context'
-    gh api "repos/$GITHUB_REPOSITORY/branches/$1" \
-      --jq '.protection.required_status_checks // {} | (.contexts // [])[], (.checks // [])[].context'
-  } | sort -u | jq -Rsc 'split("\n") | map(select(length > 0))'
+  local rules protection
+  rules=$(gh api --paginate "repos/$GITHUB_REPOSITORY/rules/branches/$1" \
+    --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context') || return 1
+  protection=$(gh api "repos/$GITHUB_REPOSITORY/branches/$1" \
+    --jq '.protection.required_status_checks // {} | (.contexts // [])[], (.checks // [])[].context') || return 1
+  printf '%s\n%s\n' "$rules" "$protection" | sort -u | jq -Rsc 'split("\n") | map(select(length > 0))'
 }
 
 checks() {
-  local checks rc required
-  required=$(required_checks "$(pr_data | jq -er .base.ref)") || {
+  local checks rc required pending
+  required=$(required_checks "$BASE_REF") || {
     output result error
     fail 'Unable to read required checks for the base branch.'
   }
   note "Required checks: \`$(jq -r 'if length == 0 then "none configured" else join(", ") end' <<< "$required")\`"
   for ((i=0; i<50; i++)); do
     require_current
+    # Fork runs can be created after the approval job finishes; their checks never report.
+    pending=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" \
+      -f head_sha="$HEAD_SHA" -f status=action_required --jq .total_count) || {
+      output result error
+      fail 'Unable to query workflow runs awaiting approval.'
+    }
+    if ((pending > 0)); then
+      output result needs-maintainer
+      note "Maintainer action needed: $pending workflow run(s) for \`$HEAD_SHA\` await approval. Approve them, then remove \`triaged\` to re-triage the PR."
+      fail 'Workflow runs for this SHA need maintainer approval.'
+    fi
     rc=0
     checks=$(gh pr checks "$PR" --repo "$GITHUB_REPOSITORY" --json name,bucket,link) || rc=$?
     case "$rc" in 0|1|8) ;; *) output result error; fail "Unable to query PR checks (exit $rc)." ;; esac
@@ -237,7 +264,7 @@ checks() {
 }
 
 evidence() {
-  local attributes
+  local attributes binary
   require_current
   mkdir -p "$triage_dir/security"
   git -c core.hooksPath=/dev/null fetch -q --no-tags --depth=1 origin "refs/pull/$PR/head"
@@ -250,10 +277,23 @@ evidence() {
   printf '* !diff\n' >> "$attributes"
   git diff --no-ext-diff --no-textconv "$BASE_SHA" "$HEAD_SHA" -- > "$triage_dir/security/pr.diff"
   [[ -s $triage_dir/security/pr.diff ]] || fail 'No diff remains against the updated base.'
+  # Git omits the lines of files it detects as binary, including text with a NUL
+  # byte, so the review would not see those changes.
+  binary=$(git diff --no-ext-diff --no-textconv --numstat "$BASE_SHA" "$HEAD_SHA" -- |
+    awk -F '\t' '$1 == "-" { print $3 }')
+  if [[ -n $binary ]]; then
+    output result binary
+    note 'Maintainer review needed: these changed files are binary or contain NUL bytes, so they cannot be reviewed as text:'
+    sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's|^|- <code>|' -e 's|$|</code>|' \
+      <<< "$binary" >> "$GITHUB_STEP_SUMMARY"
+    fail 'Changed files with binary content cannot be reviewed.'
+  fi
+  # Subphases such as 7b run with their numbered phase.
   sed -n '/^  const allPhases = \[/,/^  \]/p' smoke-test.js |
-    sed -nE "s/^    \\['Phase ([1-9][0-9]*: [^']+)'.*/\\1/p" > "$triage_dir/phase-list"
+    sed -nE "s/^    \\['Phase ([1-9][0-9]*)[a-z]?(: [^']+)'.*/\\1\\2/p" > "$triage_dir/phase-list"
   [[ -s $triage_dir/phase-list ]] || fail 'Could not read the trusted smoke phase registry.'
   require_current
+  output result ok
 }
 
 security() {
@@ -296,12 +336,14 @@ phases() {
   done < <(tr , '\n' <<< "$selected")
   # Phase 0 deletes the shared fixture repos and the runner adds only phase 0,
   # so include the phases that recreate fixtures the selection depends on:
-  # phase 1 creates `test`, phase 4 creates `demo-repo-service1`.
+  # phase 1 creates `test`, phase 4 creates `demo-repo-service1`, and phase 5
+  # restores the suborg configuration.
   selected=$(tr , '\n' <<< "$selected" | while read -r phase; do
     echo "$phase"
     case "$phase" in
-      (2|3|11|12|13|15|16|19|21) echo 1 ;;
+      (2|3|11|12|13|16|19|21) echo 1 ;;
       (5) echo 1; echo 4 ;;
+      (7|15) echo 1; echo 4; echo 5 ;;
       (6) echo 4 ;;
     esac
   done | sort -nu | paste -sd, -)
@@ -351,17 +393,17 @@ coverage() {
 }
 
 report() {
-  local context model=unavailable decision=incomplete fresh=false selection=${PHASE:-all}
-  if [[ -n $HEAD_SHA && -n $BASE_SHA ]] && current; then fresh=true; fi
+  local context model=unavailable decision=incomplete fresh=false selection=${PHASE:-all} reason=''
+  if [[ -n $HEAD_SHA && -n $BASE_SHA && -n ${BASE_REF:-} ]] && current; then fresh=true; fi
   context=$(cat <<EOF
 Trusted validation results for PR #$PR
 - Initial problem/fix validation: dispatched for verification
 - Updated head: ${HEAD_SHA:-unavailable} (branch update: $UPDATE_RESULT ${UPDATE_OUTCOME:-})
 - Fork CI approval job: $FORK_CI_RESULT (${FORK_CI_OUTCOME:-not completed})
-- Checks, security review and phase selection job: $REVIEW_RESULT (checks: ${CHECKS_OUTCOME:-not completed})
+- Checks, security review and phase selection job: $REVIEW_RESULT (checks: ${CHECKS_OUTCOME:-not completed}, diff evidence: ${EVIDENCE_OUTCOME:-not completed})
 - Security review: ${SECURITY_RESULT:-not completed}
 - Smoke-test environment gate: $GATE_RESULT (ready: ${SMOKE_READY:-false})
-- Smoke tests ($selection): $SMOKE_RESULT
+- Smoke tests ($selection): $SMOKE_RESULT (configuration check: ${SMOKE_CONFIG:-not started}, test run step: ${SMOKE_TESTS:-not started})
 - Missing coverage issue step: $COVERAGE_RESULT ${COVERAGE_ISSUE:-}
 - Reviewed commit and base still current and eligible: $fresh
 EOF
@@ -376,14 +418,25 @@ EOF
   # Only conclusive outcomes are labeled. Transient, inconclusive, or stale
   # validation stays `incomplete` so a later run retries the PR.
   if [[ $fresh == true ]]; then
-    if [[ $FORK_CI_RESULT == success && ${FORK_CI_OUTCOME:-} == needs-maintainer ]]; then
+    # Setup, approval, or infrastructure failures in the smoke workflow stay
+    # incomplete; only a failed test run is a conclusive finding.
+    if [[ ($FORK_CI_RESULT == success && ${FORK_CI_OUTCOME:-} == needs-maintainer) ||
+      ${CHECKS_OUTCOME:-} == needs-maintainer ]]; then
       decision=needs-maintainer
-    elif [[ ${UPDATE_OUTCOME:-} == conflict || ${CHECKS_OUTCOME:-} == failed ||
-      ${SECURITY_RESULT:-} == findings || $SMOKE_RESULT == failure ]]; then
+      reason='approve the pending workflow runs'
+    elif [[ ${EVIDENCE_OUTCOME:-} == binary ]]; then
+      decision=needs-maintainer
+      reason='review the binary file changes manually'
+    elif [[ ${SMOKE_CONFIG:-} == failure ]]; then
+      # Retrying cannot help until the environment is fixed.
+      decision=needs-maintainer
+      reason='fix the smoke-tests environment configuration reported by the smoke run'
+    elif [[ ${UPDATE_OUTCOME:-} == conflict || ${UPDATE_OUTCOME:-} == author-action ||
+      ${CHECKS_OUTCOME:-} == failed || ${SECURITY_RESULT:-} == findings || ${SMOKE_TESTS:-} == failure ]]; then
       decision=false
     elif [[ $UPDATE_RESULT == success && $FORK_CI_RESULT == success && $REVIEW_RESULT == success &&
       $GATE_RESULT == success && $SECURITY_RESULT == clean && $SMOKE_RESULT == success &&
-      $COVERAGE_RESULT != failure ]]; then
+      ${SMOKE_TESTS:-} == success && $COVERAGE_RESULT != failure ]]; then
       if [[ -z $PHASE ]]; then
         decision=false
       elif [[ $model == true || $model == false ]]; then
@@ -395,7 +448,7 @@ EOF
   note ""
   note "- Decision model: \`$model\`"
   if [[ $decision == needs-maintainer ]]; then
-    note '- Can approve: `false` (maintainer must approve pending fork workflow runs before validation can continue)'
+    note "- Can approve: \`false\` (a maintainer must $reason before validation can continue)"
   else
     note "- Can approve: \`$decision\` (advisory; no PR approval submitted)"
   fi
@@ -415,7 +468,7 @@ apply_outcome() {
     triage:approve-recommended) ensure_label "$outcome" 0e8a16 'PR Triage validation recommends approval' ;;
     triage:changes-needed) ensure_label "$outcome" d93f0b 'PR Triage validation found issues or missing evidence' ;;
     triage:not-confirmed) ensure_label "$outcome" fbca04 'PR Triage could not confirm the problem or the fix' ;;
-    triage:needs-maintainer) ensure_label "$outcome" 5319e7 'Fork workflow runs need maintainer approval before PR Triage can validate' ;;
+    triage:needs-maintainer) ensure_label "$outcome" 5319e7 'A maintainer must approve workflow runs, review binary changes, or fix smoke-test configuration before PR Triage can validate' ;;
     *) fail "Unknown triage outcome: $outcome" ;;
   esac
   for name in triage:approve-recommended triage:changes-needed triage:not-confirmed triage:needs-maintainer; do
@@ -442,10 +495,11 @@ label() {
 }
 
 # Label a PR the triage agent did not confirm, only if it is still eligible at
-# the SHA the agent reviewed.
+# the head SHA, base branch and base SHA the agent reviewed.
 reject() {
-  if ! eligible "$(pr_data)" "$REVIEWED_SHA"; then
-    note "- PR #$PR: not labeled; it changed, closed, aged out, or was already triaged."
+  sha "${BASE_SHA:-}" || fail 'Invalid reviewed base SHA.'
+  if ! HEAD_SHA=$REVIEWED_SHA current; then
+    note "- PR #$PR: not labeled; its head or base changed, or it closed, aged out, or was already triaged."
     return
   fi
   apply_outcome triage:not-confirmed

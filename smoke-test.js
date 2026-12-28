@@ -4247,7 +4247,8 @@ async function main () {
     ['Phase 27: Opt-in PR comment summary', phase27PrCommentSummary]
   ]
 
-  const phaseNumber = ([label]) => Number(label.match(/^Phase (\d+):/)?.[1])
+  // Subphases such as 7b run with their numbered phase.
+  const phaseNumber = ([label]) => Number(label.match(/^Phase (\d+)[a-z]?:/)?.[1])
   const phases = phaseRanges
     ? allPhases.filter(entry => {
       const phase = phaseNumber(entry)

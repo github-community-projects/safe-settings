@@ -1150,16 +1150,20 @@ outcome label:
 | Label | Applied when |
 |---|---|
 | `triage:approve-recommended` | Validation completed and the recommendation is `true` |
-| `triage:changes-needed` | Validation found a merge conflict, failed checks, security findings, failed smoke tests, or no targeted smoke phase, or the decision model returned `false` |
+| `triage:changes-needed` | Validation found a merge conflict, a behind fork branch that disallows maintainer edits (the author must update it), failed checks, security findings, failed smoke tests, or no targeted smoke phase, or the decision model returned `false` |
 | `triage:not-confirmed` | Triage could not confirm the problem or the fix, so validation did not run |
-| `triage:needs-maintainer` | Fork workflow runs for the PR are awaiting approval that triage cannot give, for example because the PR changes workflow or local action files; validation stopped before checks |
+| `triage:needs-maintainer` | Workflow runs for the PR are awaiting approval that triage cannot give, for example because the PR changes workflow or local action files, changed files are binary or contain NUL bytes and need manual review, or the `smoke-tests` environment is missing secrets needed by the selected phases; validation stopped early |
 
-Labels are applied only after rechecking that the PR head and the live base
-branch are unchanged, and applying one outcome removes the others. PRs whose
-head or base changed during processing, PRs deferred by the dispatch limit, PRs
-that triage could not assess, and inconclusive validation (for example a
-download or token failure, a check timeout, an inconclusive security review, or
-smoke tests blocked by environment protection) stay unlabeled for a later run.
+Labels are applied only after rechecking that the PR head, its base branch, and
+that branch's live tip are unchanged, and applying one outcome removes the
+others. PRs whose head or base changed during processing (including a
+retarget), PRs deferred by the dispatch limit, PRs that triage could not
+assess, and inconclusive validation (for example a download or token failure, a
+check timeout, an inconclusive security review, or a smoke workflow that was
+blocked, rejected, or failed during setup) stay unlabeled for a later run. Only
+a failed smoke test step counts as a smoke-test finding. Missing smoke secrets,
+including `GH_ENTERPRISE` and `SMOKE_APP_SLUGS` when Phase 17 is selected, are
+labeled `triage:needs-maintainer` instead of being retried daily.
 Remove `triaged` to re-triage a PR.
 Agentic Workflows allows at most 50 validation dispatches per triage run;
 the triage summary lists any qualifying PRs deferred by that limit.
@@ -1190,9 +1194,10 @@ Fork CI auto-approval is limited to the read-only Node CI and CodeQL workflows
 for an unambiguous PR head on the default base branch, with no changed
 workflow or local action files. After a branch update, the new head must have
 exactly the tree of the expected merge of the reviewed SHA and base. It never
-approves deployment environments or release workflows. Runs it cannot approve are listed in the run summary,
-and the PR is labeled `triage:needs-maintainer` instead of waiting for checks
-that cannot report. After reviewing the PR and approving those runs, remove
+approves deployment environments or release workflows. Runs it cannot approve,
+including runs that appear while validation waits for checks, are listed in the
+run summary, and the PR is labeled `triage:needs-maintainer` instead of waiting
+for checks that cannot report. After reviewing the PR and approving those runs, remove
 `triaged` to re-triage it. The security review
 sees only the precomputed PR diff with read-only file tools, and the PR's
 `.gitattributes` cannot hide changed lines from it. If no smoke phase applies, triage requests all phases
@@ -1213,7 +1218,7 @@ The smoke test runs the following phases:
 | **Phase 5** | Creates a property-targeted suborg config, verifies suborg rulesets apply to two matching repos, then changes one repo's custom property and verifies the ruleset is removed only from the repo that no longer matches |
 | **Phase 6** | Archives `demo-repo-service1` and verifies the repo is archived |
 | **Phase 7** | Creates `demo-repo-service2` and verifies suborg rulesets are inherited |
-| **Phase 7b** | Tests external group team sync |
+| **Phase 7b** | Tests external group team sync (selecting Phase 7 also runs it) |
 | **Phase 8** | Creates org-level settings (custom repository roles + org rulesets) and verifies they are applied |
 | **Phase 10** | Validates `disable_plugins` — ensures disabled plugins are skipped |
 | **Phase 11** | Validates `additive_plugins` — verifies additive-mode plugin behaviour |

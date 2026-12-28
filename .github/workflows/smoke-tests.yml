@@ -10,6 +10,13 @@ on:
       phase:
         description: Phase number, comma-separated list, or range (empty runs all phases)
         type: string
+    outputs:
+      config:
+        description: Outcome of the configuration check; empty if approval or caller validation stopped the job first
+        value: ${{ jobs.smoke-tests.outputs.config }}
+      tests:
+        description: Outcome of the smoke-test run step; empty if setup or approval stopped the job first
+        value: ${{ jobs.smoke-tests.outputs.tests }}
   workflow_dispatch:
     inputs:
       phase:
@@ -36,6 +43,9 @@ jobs:
   smoke-tests:
     runs-on: ubuntu-latest
     environment: smoke-tests
+    outputs:
+      config: ${{ steps.config.outcome }}
+      tests: ${{ steps.run.outcome }}
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
@@ -56,23 +66,10 @@ jobs:
         run: |
           echo '::error::Interactive mode requires a terminal. Run node smoke-test.js --interactive directly.'
           exit 1
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.head_sha || github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        if: env.ACT != 'true'
-        with:
-          node-version-file: .nvmrc
-          cache: ${{ !inputs.head_sha && 'npm' || '' }}
-          package-manager-cache: ${{ !inputs.head_sha }}
-      # SMOKE_NPM_WRAPPER is an optional command prefix for npm (for example,
-      # a registry-auth wrapper when running locally with act). Unset on hosted runners.
-      - name: Install dependencies
-        run: |
-          read -ra wrapper <<< "${SMOKE_NPM_WRAPPER:-}"
-          "${wrapper[@]}" npm ci
-      - name: Run smoke tests
+      # Configuration problems fail here, before the run step, so callers can
+      # tell them apart from failed tests.
+      - name: Check smoke-test configuration
+        id: config
         env: &smoke-env
           SMOKE_PHASE: ${{ inputs.phase }}
           SMOKE_VERBOSE: ${{ inputs.verbose && '1' || '' }}
@@ -98,7 +95,40 @@ jobs:
               exit 1
             fi
           done
-
+          # Phase 17 skips itself without these, so an explicit selection would pass untested.
+          if [[ -n "$SMOKE_PHASE" && ( -z "$GH_ENTERPRISE" || -z "$SMOKE_APP_SLUGS" ) ]]; then
+            IFS=, read -ra parts <<< "$SMOKE_PHASE"
+            for part in "${parts[@]}"; do
+              part=${part//[[:space:]]/}
+              [[ $part =~ ^([0-9]+)(-([0-9]+))?$ ]] || continue
+              lo=$((10#${BASH_REMATCH[1]}))
+              hi=$((10#${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}))
+              if ((lo <= 17 && 17 <= hi)); then
+                echo '::error::Phase 17 was selected, but GH_ENTERPRISE or SMOKE_APP_SLUGS is not configured.'
+                exit 1
+              fi
+            done
+          fi
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.head_sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        if: env.ACT != 'true'
+        with:
+          node-version-file: .nvmrc
+          cache: ${{ !inputs.head_sha && 'npm' || '' }}
+          package-manager-cache: ${{ !inputs.head_sha }}
+      # SMOKE_NPM_WRAPPER is an optional command prefix for npm (for example,
+      # a registry-auth wrapper when running locally with act). Unset on hosted runners.
+      - name: Install dependencies
+        run: |
+          read -ra wrapper <<< "${SMOKE_NPM_WRAPPER:-}"
+          "${wrapper[@]}" npm ci
+      - name: Run smoke tests
+        id: run
+        env: *smoke-env
+        run: |
           args=()
           if [[ -n "$SMOKE_PHASE" ]]; then
             args+=(--phase "$SMOKE_PHASE")
