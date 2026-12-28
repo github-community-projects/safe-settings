@@ -409,6 +409,10 @@
                                   "type": "boolean",
                                   "description": "Require an approving review in pull requests that modify files that have a designated code owner."
                                 },
+                                "require_extra_approval_for_unattributed_changes": {
+                                  "type": "boolean",
+                                  "description": "When Copilot opens a pull request without a human collaborator, require one more approving review if a non-zero approval count is required."
+                                },
                                 "require_last_push_approval": {
                                   "type": "boolean",
                                   "description": "Whether the most recent reviewable push must be approved by someone other than the person who pushed it."
@@ -425,7 +429,7 @@
                                 },
                                 "required_reviewers": {
                                   "type": "array",
-                                  "description": "> [!NOTE]\n> `required_reviewers` is in beta and subject to change.\n\nA collection of reviewers and associated file patterns. Each reviewer has a list of file patterns which determine the files that reviewer is required to review.",
+                                  "description": "A collection of reviewers and associated file patterns. Each reviewer has a list of file patterns which determine the files that reviewer is required to review.",
                                   "items": {
                                     "title": "RequiredReviewerConfiguration",
                                     "description": "A reviewing team, and file patterns describing which files they must approve changes to.",
@@ -952,7 +956,7 @@
                         },
                         {
                           "title": "code_coverage",
-                          "description": "Enforce minimum line coverage thresholds on pull requests. When configured, uploaded coverage data must meet the specified criteria before changes can be merged.",
+                          "description": "Enforce minimum line coverage thresholds on pull requests. This rule evaluates uploaded coverage data but does not wait for coverage uploads. To ensure coverage is evaluated before merging, make each status check associated with a coverage upload a required status check.",
                           "type": "object",
                           "required": [
                             "type"
@@ -987,7 +991,7 @@
                         },
                         {
                           "title": "copilot_code_review",
-                          "description": "Request Copilot code review for new pull requests automatically if the author has access to Copilot code review and their premium requests quota has not reached the limit.",
+                          "description": "Request Copilot code review for new pull requests automatically if the author has access to Copilot code review and AI credits.",
                           "type": "object",
                           "required": [
                             "type"
@@ -1047,6 +1051,13 @@
                             "parameters": {
                               "type": "object",
                               "properties": {
+                                "ignored_file_paths": {
+                                  "type": "array",
+                                  "description": "Files matching these patterns are allowed even when they also match a restricted path.",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
                                 "restricted_file_paths": {
                                   "type": "array",
                                   "description": "The file paths that are restricted from being pushed to the commit graph.",
@@ -1139,6 +1150,13 @@
                             "parameters": {
                               "type": "object",
                               "properties": {
+                                "ignored_file_paths": {
+                                  "type": "array",
+                                  "description": "Files matching these patterns may exceed the maximum size.",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
                                 "max_file_size": {
                                   "type": "integer",
                                   "description": "The maximum file size allowed in megabytes. This limit does not apply to Git Large File Storage (Git LFS).",
@@ -1717,6 +1735,10 @@
                               "type": "boolean",
                               "description": "Require an approving review in pull requests that modify files that have a designated code owner."
                             },
+                            "require_extra_approval_for_unattributed_changes": {
+                              "type": "boolean",
+                              "description": "When Copilot opens a pull request without a human collaborator, require one more approving review if a non-zero approval count is required."
+                            },
                             "require_last_push_approval": {
                               "type": "boolean",
                               "description": "Whether the most recent reviewable push must be approved by someone other than the person who pushed it."
@@ -1733,7 +1755,7 @@
                             },
                             "required_reviewers": {
                               "type": "array",
-                              "description": "> [!NOTE]\n> `required_reviewers` is in beta and subject to change.\n\nA collection of reviewers and associated file patterns. Each reviewer has a list of file patterns which determine the files that reviewer is required to review.",
+                              "description": "A collection of reviewers and associated file patterns. Each reviewer has a list of file patterns which determine the files that reviewer is required to review.",
                               "items": {
                                 "title": "RequiredReviewerConfiguration",
                                 "description": "A reviewing team, and file patterns describing which files they must approve changes to.",
@@ -2117,6 +2139,13 @@
                         "parameters": {
                           "type": "object",
                           "properties": {
+                            "ignored_file_paths": {
+                              "type": "array",
+                              "description": "Files matching these patterns are allowed even when they also match a restricted path.",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
                             "restricted_file_paths": {
                               "type": "array",
                               "description": "The file paths that are restricted from being pushed to the commit graph.",
@@ -2209,6 +2238,13 @@
                         "parameters": {
                           "type": "object",
                           "properties": {
+                            "ignored_file_paths": {
+                              "type": "array",
+                              "description": "Files matching these patterns may exceed the maximum size.",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
                             "max_file_size": {
                               "type": "integer",
                               "description": "The maximum file size allowed in megabytes. This limit does not apply to Git Large File Storage (Git LFS).",
@@ -2348,7 +2384,7 @@
                     },
                     {
                       "title": "copilot_code_review",
-                      "description": "Request Copilot code review for new pull requests automatically if the author has access to Copilot code review and their premium requests quota has not reached the limit.",
+                      "description": "Request Copilot code review for new pull requests automatically if the author has access to Copilot code review and AI credits.",
                       "type": "object",
                       "required": [
                         "type"
@@ -2650,7 +2686,7 @@
             },
             "use_squash_pr_title_as_default": {
               "type": "boolean",
-              "description": "Either `true` to allow squash-merge commits to use pull request title, or `false` to use commit message. **This property is closing down. Please use `squash_merge_commit_title` instead.",
+              "description": "Either `true` to allow squash-merge commits to use pull request title, or `false` to use commit message. **This property is closing down. Please use `squash_merge_commit_title` instead.**",
               "default": false,
               "deprecated": true
             },
@@ -2797,7 +2833,7 @@
             "properties": {
               "permission": {
                 "type": "string",
-                "description": "The permission to grant the collaborator. **Only valid on organization-owned repositories.** We accept the following permissions to be set: `pull`, `triage`, `triage_plus`, `push`, `maintain`, `admin` and you can also specify a custom repository role name, if the owning organization has defined any.",
+                "description": "The permission to grant the collaborator. **Only valid on organization-owned repositories.** We accept the following permissions to be set: `pull`, `triage`, `moderate`, `push`, `maintain`, `admin` and you can also specify a custom repository role name, if the owning organization has defined any.",
                 "default": "push"
               }
             }
@@ -2838,7 +2874,7 @@
             "properties": {
               "permission": {
                 "type": "string",
-                "description": "The permission to grant the team on this repository. We accept the following permissions to be set: `pull`, `triage`, `push`, `maintain`, `admin` and you can also specify a custom repository role name, if the owning organization has defined any. If no permission is specified, the team's `permission` attribute will be used to determine what permission to grant the team on this repository."
+                "description": "The permission to grant the team on this repository. We accept the following permissions to be set: `pull`, `triage`, `moderate`, `push`, `maintain`, `admin` and you can also specify a custom repository role name, if the owning organization has defined any. If no permission is specified, the team's `permission` attribute will be used to determine what permission to grant the team on this repository."
               }
             }
           },
@@ -3371,6 +3407,65 @@
           }
         }
       }
+    },
+    "actions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether GitHub Actions is enabled on the repository."
+        },
+        "allowed_actions": {
+          "type": "string",
+          "enum": [
+            "all",
+            "local_only",
+            "selected"
+          ],
+          "description": "The permissions policy that controls the actions and reusable workflows that are allowed to run."
+        },
+        "sha_pinning_required": {
+          "type": "boolean",
+          "description": "Whether actions must be pinned to a full-length commit SHA."
+        },
+        "github_owned_allowed": {
+          "type": "boolean",
+          "description": "Whether GitHub-owned actions are allowed. Only used when allowed_actions is set to selected."
+        },
+        "verified_allowed": {
+          "type": "boolean",
+          "description": "Whether actions from GitHub Marketplace verified creators are allowed. Only used when allowed_actions is set to selected."
+        },
+        "allowed_actions_patterns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Allowlist and blocklist (! prefix) patterns for actions and reusable workflows. Only used when allowed_actions is set to selected."
+        },
+        "default_workflow_permissions": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write"
+          ],
+          "description": "The default workflow permissions granted to the GITHUB_TOKEN."
+        },
+        "can_approve_pull_request_reviews": {
+          "type": "boolean",
+          "description": "Whether GitHub Actions can approve pull requests."
+        },
+        "access_level": {
+          "type": "string",
+          "enum": [
+            "none",
+            "user",
+            "organization"
+          ],
+          "description": "The level of access that workflows outside of the repository have to actions and reusable workflows in this repository (private/internal repos only)."
+        }
+      }
     }
   },
   "if": {
@@ -3793,6 +3888,10 @@
                                 "type": "boolean",
                                 "description": "Require an approving review in pull requests that modify files that have a designated code owner."
                               },
+                              "require_extra_approval_for_unattributed_changes": {
+                                "type": "boolean",
+                                "description": "When Copilot opens a pull request without a human collaborator, require one more approving review if a non-zero approval count is required."
+                              },
                               "require_last_push_approval": {
                                 "type": "boolean",
                                 "description": "Whether the most recent reviewable push must be approved by someone other than the person who pushed it."
@@ -3809,7 +3908,7 @@
                               },
                               "required_reviewers": {
                                 "type": "array",
-                                "description": "> [!NOTE]\n> `required_reviewers` is in beta and subject to change.\n\nA collection of reviewers and associated file patterns. Each reviewer has a list of file patterns which determine the files that reviewer is required to review.",
+                                "description": "A collection of reviewers and associated file patterns. Each reviewer has a list of file patterns which determine the files that reviewer is required to review.",
                                 "items": {
                                   "title": "RequiredReviewerConfiguration",
                                   "description": "A reviewing team, and file patterns describing which files they must approve changes to.",
@@ -4336,7 +4435,7 @@
                       },
                       {
                         "title": "code_coverage",
-                        "description": "Enforce minimum line coverage thresholds on pull requests. When configured, uploaded coverage data must meet the specified criteria before changes can be merged.",
+                        "description": "Enforce minimum line coverage thresholds on pull requests. This rule evaluates uploaded coverage data but does not wait for coverage uploads. To ensure coverage is evaluated before merging, make each status check associated with a coverage upload a required status check.",
                         "type": "object",
                         "required": [
                           "type"
@@ -4371,7 +4470,7 @@
                       },
                       {
                         "title": "copilot_code_review",
-                        "description": "Request Copilot code review for new pull requests automatically if the author has access to Copilot code review and their premium requests quota has not reached the limit.",
+                        "description": "Request Copilot code review for new pull requests automatically if the author has access to Copilot code review and AI credits.",
                         "type": "object",
                         "required": [
                           "type"
@@ -4431,6 +4530,13 @@
                           "parameters": {
                             "type": "object",
                             "properties": {
+                              "ignored_file_paths": {
+                                "type": "array",
+                                "description": "Files matching these patterns are allowed even when they also match a restricted path.",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
                               "restricted_file_paths": {
                                 "type": "array",
                                 "description": "The file paths that are restricted from being pushed to the commit graph.",
@@ -4523,6 +4629,13 @@
                           "parameters": {
                             "type": "object",
                             "properties": {
+                              "ignored_file_paths": {
+                                "type": "array",
+                                "description": "Files matching these patterns may exceed the maximum size.",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
                               "max_file_size": {
                                 "type": "integer",
                                 "description": "The maximum file size allowed in megabytes. This limit does not apply to Git Large File Storage (Git LFS).",
@@ -4805,7 +4918,7 @@
             },
             "use_squash_pr_title_as_default": {
               "type": "boolean",
-              "description": "Either `true` to allow squash-merge commits to use pull request title, or `false` to use commit message. **This property is closing down. Please use `squash_merge_commit_title` instead.",
+              "description": "Either `true` to allow squash-merge commits to use pull request title, or `false` to use commit message. **This property is closing down. Please use `squash_merge_commit_title` instead.**",
               "default": false,
               "deprecated": true
             },
@@ -4949,7 +5062,7 @@
           "properties": {
             "permission": {
               "type": "string",
-              "description": "The permission to grant the collaborator. **Only valid on organization-owned repositories.** We accept the following permissions to be set: `pull`, `triage`, `triage_plus`, `push`, `maintain`, `admin` and you can also specify a custom repository role name, if the owning organization has defined any.",
+              "description": "The permission to grant the collaborator. **Only valid on organization-owned repositories.** We accept the following permissions to be set: `pull`, `triage`, `moderate`, `push`, `maintain`, `admin` and you can also specify a custom repository role name, if the owning organization has defined any.",
               "default": "push"
             }
           }
@@ -4986,7 +5099,7 @@
           "properties": {
             "permission": {
               "type": "string",
-              "description": "The permission to grant the team on this repository. We accept the following permissions to be set: `pull`, `triage`, `push`, `maintain`, `admin` and you can also specify a custom repository role name, if the owning organization has defined any. If no permission is specified, the team's `permission` attribute will be used to determine what permission to grant the team on this repository."
+              "description": "The permission to grant the team on this repository. We accept the following permissions to be set: `pull`, `triage`, `moderate`, `push`, `maintain`, `admin` and you can also specify a custom repository role name, if the owning organization has defined any. If no permission is specified, the team's `permission` attribute will be used to determine what permission to grant the team on this repository."
             }
           }
         },
@@ -5704,6 +5817,10 @@
                                 "type": "boolean",
                                 "description": "Require an approving review in pull requests that modify files that have a designated code owner."
                               },
+                              "require_extra_approval_for_unattributed_changes": {
+                                "type": "boolean",
+                                "description": "When Copilot opens a pull request without a human collaborator, require one more approving review if a non-zero approval count is required."
+                              },
                               "require_last_push_approval": {
                                 "type": "boolean",
                                 "description": "Whether the most recent reviewable push must be approved by someone other than the person who pushed it."
@@ -5720,7 +5837,7 @@
                               },
                               "required_reviewers": {
                                 "type": "array",
-                                "description": "> [!NOTE]\n> `required_reviewers` is in beta and subject to change.\n\nA collection of reviewers and associated file patterns. Each reviewer has a list of file patterns which determine the files that reviewer is required to review.",
+                                "description": "A collection of reviewers and associated file patterns. Each reviewer has a list of file patterns which determine the files that reviewer is required to review.",
                                 "items": {
                                   "title": "RequiredReviewerConfiguration",
                                   "description": "A reviewing team, and file patterns describing which files they must approve changes to.",
@@ -6247,7 +6364,7 @@
                       },
                       {
                         "title": "code_coverage",
-                        "description": "Enforce minimum line coverage thresholds on pull requests. When configured, uploaded coverage data must meet the specified criteria before changes can be merged.",
+                        "description": "Enforce minimum line coverage thresholds on pull requests. This rule evaluates uploaded coverage data but does not wait for coverage uploads. To ensure coverage is evaluated before merging, make each status check associated with a coverage upload a required status check.",
                         "type": "object",
                         "required": [
                           "type"
@@ -6282,7 +6399,7 @@
                       },
                       {
                         "title": "copilot_code_review",
-                        "description": "Request Copilot code review for new pull requests automatically if the author has access to Copilot code review and their premium requests quota has not reached the limit.",
+                        "description": "Request Copilot code review for new pull requests automatically if the author has access to Copilot code review and AI credits.",
                         "type": "object",
                         "required": [
                           "type"
@@ -6342,6 +6459,13 @@
                           "parameters": {
                             "type": "object",
                             "properties": {
+                              "ignored_file_paths": {
+                                "type": "array",
+                                "description": "Files matching these patterns are allowed even when they also match a restricted path.",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
                               "restricted_file_paths": {
                                 "type": "array",
                                 "description": "The file paths that are restricted from being pushed to the commit graph.",
@@ -6434,6 +6558,13 @@
                           "parameters": {
                             "type": "object",
                             "properties": {
+                              "ignored_file_paths": {
+                                "type": "array",
+                                "description": "Files matching these patterns may exceed the maximum size.",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
                               "max_file_size": {
                                 "type": "integer",
                                 "description": "The maximum file size allowed in megabytes. This limit does not apply to Git Large File Storage (Git LFS).",
@@ -7012,6 +7143,10 @@
                             "type": "boolean",
                             "description": "Require an approving review in pull requests that modify files that have a designated code owner."
                           },
+                          "require_extra_approval_for_unattributed_changes": {
+                            "type": "boolean",
+                            "description": "When Copilot opens a pull request without a human collaborator, require one more approving review if a non-zero approval count is required."
+                          },
                           "require_last_push_approval": {
                             "type": "boolean",
                             "description": "Whether the most recent reviewable push must be approved by someone other than the person who pushed it."
@@ -7028,7 +7163,7 @@
                           },
                           "required_reviewers": {
                             "type": "array",
-                            "description": "> [!NOTE]\n> `required_reviewers` is in beta and subject to change.\n\nA collection of reviewers and associated file patterns. Each reviewer has a list of file patterns which determine the files that reviewer is required to review.",
+                            "description": "A collection of reviewers and associated file patterns. Each reviewer has a list of file patterns which determine the files that reviewer is required to review.",
                             "items": {
                               "title": "RequiredReviewerConfiguration",
                               "description": "A reviewing team, and file patterns describing which files they must approve changes to.",
@@ -7412,6 +7547,13 @@
                       "parameters": {
                         "type": "object",
                         "properties": {
+                          "ignored_file_paths": {
+                            "type": "array",
+                            "description": "Files matching these patterns are allowed even when they also match a restricted path.",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
                           "restricted_file_paths": {
                             "type": "array",
                             "description": "The file paths that are restricted from being pushed to the commit graph.",
@@ -7504,6 +7646,13 @@
                       "parameters": {
                         "type": "object",
                         "properties": {
+                          "ignored_file_paths": {
+                            "type": "array",
+                            "description": "Files matching these patterns may exceed the maximum size.",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
                           "max_file_size": {
                             "type": "integer",
                             "description": "The maximum file size allowed in megabytes. This limit does not apply to Git Large File Storage (Git LFS).",
@@ -7643,7 +7792,7 @@
                   },
                   {
                     "title": "copilot_code_review",
-                    "description": "Request Copilot code review for new pull requests automatically if the author has access to Copilot code review and their premium requests quota has not reached the limit.",
+                    "description": "Request Copilot code review for new pull requests automatically if the author has access to Copilot code review and AI credits.",
                     "type": "object",
                     "required": [
                       "type"
@@ -8071,6 +8220,10 @@
                             "type": "boolean",
                             "description": "Require an approving review in pull requests that modify files that have a designated code owner."
                           },
+                          "require_extra_approval_for_unattributed_changes": {
+                            "type": "boolean",
+                            "description": "When Copilot opens a pull request without a human collaborator, require one more approving review if a non-zero approval count is required."
+                          },
                           "require_last_push_approval": {
                             "type": "boolean",
                             "description": "Whether the most recent reviewable push must be approved by someone other than the person who pushed it."
@@ -8087,7 +8240,7 @@
                           },
                           "required_reviewers": {
                             "type": "array",
-                            "description": "> [!NOTE]\n> `required_reviewers` is in beta and subject to change.\n\nA collection of reviewers and associated file patterns. Each reviewer has a list of file patterns which determine the files that reviewer is required to review.",
+                            "description": "A collection of reviewers and associated file patterns. Each reviewer has a list of file patterns which determine the files that reviewer is required to review.",
                             "items": {
                               "title": "RequiredReviewerConfiguration",
                               "description": "A reviewing team, and file patterns describing which files they must approve changes to.",
@@ -8614,7 +8767,7 @@
                   },
                   {
                     "title": "code_coverage",
-                    "description": "Enforce minimum line coverage thresholds on pull requests. When configured, uploaded coverage data must meet the specified criteria before changes can be merged.",
+                    "description": "Enforce minimum line coverage thresholds on pull requests. This rule evaluates uploaded coverage data but does not wait for coverage uploads. To ensure coverage is evaluated before merging, make each status check associated with a coverage upload a required status check.",
                     "type": "object",
                     "required": [
                       "type"
@@ -8649,7 +8802,7 @@
                   },
                   {
                     "title": "copilot_code_review",
-                    "description": "Request Copilot code review for new pull requests automatically if the author has access to Copilot code review and their premium requests quota has not reached the limit.",
+                    "description": "Request Copilot code review for new pull requests automatically if the author has access to Copilot code review and AI credits.",
                     "type": "object",
                     "required": [
                       "type"
@@ -8709,6 +8862,13 @@
                       "parameters": {
                         "type": "object",
                         "properties": {
+                          "ignored_file_paths": {
+                            "type": "array",
+                            "description": "Files matching these patterns are allowed even when they also match a restricted path.",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
                           "restricted_file_paths": {
                             "type": "array",
                             "description": "The file paths that are restricted from being pushed to the commit graph.",
@@ -8801,6 +8961,13 @@
                       "parameters": {
                         "type": "object",
                         "properties": {
+                          "ignored_file_paths": {
+                            "type": "array",
+                            "description": "Files matching these patterns may exceed the maximum size.",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
                           "max_file_size": {
                             "type": "integer",
                             "description": "The maximum file size allowed in megabytes. This limit does not apply to Git Large File Storage (Git LFS).",

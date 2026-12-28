@@ -140,6 +140,54 @@
       "items": {
         "$ref": "#/$defs/VariablesSettings"
       }
+    },
+    "actions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether GitHub Actions is enabled on the repository."
+        },
+        "allowed_actions": {
+          "type": "string",
+          "enum": ["all", "local_only", "selected"],
+          "description": "The permissions policy that controls the actions and reusable workflows that are allowed to run."
+        },
+        "sha_pinning_required": {
+          "type": "boolean",
+          "description": "Whether actions must be pinned to a full-length commit SHA."
+        },
+        "github_owned_allowed": {
+          "type": "boolean",
+          "description": "Whether GitHub-owned actions are allowed. Only used when allowed_actions is set to selected."
+        },
+        "verified_allowed": {
+          "type": "boolean",
+          "description": "Whether actions from GitHub Marketplace verified creators are allowed. Only used when allowed_actions is set to selected."
+        },
+        "allowed_actions_patterns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Allowlist and blocklist (! prefix) patterns for actions and reusable workflows. Only used when allowed_actions is set to selected."
+        },
+        "default_workflow_permissions": {
+          "type": "string",
+          "enum": ["read", "write"],
+          "description": "The default workflow permissions granted to the GITHUB_TOKEN."
+        },
+        "can_approve_pull_request_reviews": {
+          "type": "boolean",
+          "description": "Whether GitHub Actions can approve pull requests."
+        },
+        "access_level": {
+          "type": "string",
+          "enum": ["none", "user", "organization"],
+          "description": "The level of access that workflows outside of the repository have to actions and reusable workflows in this repository (private/internal repos only)."
+        }
+      }
     }
   },
   "if": {
