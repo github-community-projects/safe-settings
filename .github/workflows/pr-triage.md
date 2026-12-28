@@ -38,6 +38,9 @@ steps:
         | select(all(.labels[]; .name != "triaged"))
         | {number, sha: .head.sha, draft}]' /tmp/gh-aw/prs/*.json > /tmp/gh-aw/data/candidates.json
 safe-outputs:
+  # Fail detection on threats or detector errors so no output is applied.
+  threat-detection:
+    continue-on-error: false
   dispatch-workflow:
     workflows: [pr-triage-validation]
     allowed-refs: [main-enterprise]
@@ -49,6 +52,7 @@ safe-outputs:
       output: Rejection labels processed.
       # Custom safe-output jobs default to one call per run.
       max: 50
+      if: needs.detection.outputs.detection_success == 'true'
       permissions:
         contents: read
         issues: write
