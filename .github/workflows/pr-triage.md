@@ -41,12 +41,38 @@ safe-outputs:
     workflows: [pr-triage-validation]
     allowed-refs: [main-enterprise]
     max: 50
-  add-labels:
-    allowed: [triaged, "triage:not-confirmed"]
-    target: "*"
-    max: 50
-    max-labels: 2
-    create-if-missing: true
+  jobs:
+    reject-pr:
+      description: Label a PR whose problem or fix could not be confirmed, if it is unchanged since review
+      runs-on: ubuntu-latest
+      output: Rejection labels processed.
+      permissions:
+        contents: read
+        issues: write
+        pull-requests: write
+      inputs:
+        pr:
+          description: PR number copied from the candidate list
+          required: true
+          type: string
+        head_sha:
+          description: Head SHA copied from the candidate list
+          required: true
+          type: string
+      steps:
+        - uses: actions/checkout@v6
+          with:
+            persist-credentials: false
+        - name: Label unconfirmed PRs that are still at the reviewed SHA
+          env:
+            GH_TOKEN: ${{ github.token }}
+          run: |
+            set -euo pipefail
+            status=0
+            while IFS=$'\t' read -r pr head_sha; do
+              PR=$pr REVIEWED_SHA=$head_sha bash .github/scripts/pr-triage.sh reject || status=1
+            done < <(jq -r '.items[] | select(.type == "reject_pr") | [.pr, .head_sha] | @tsv' "$GH_AW_AGENT_OUTPUT")
+            exit "$status"
 ---
 
 # PR Triage
@@ -72,9 +98,10 @@ dispatched PRs. Do not post a PR approval or fix issues.
 
 When a candidate is not dispatched because the problem is unverified or not
 real, the PR is not a fix, or the fix is invalid, and its head SHA still matches
-the candidate, call `add_labels` for that PR with exactly `triaged` and
-`triage:not-confirmed`. Do not label dispatched, deferred, or changed-head PRs,
-or PRs you could not triage; they stay eligible for a later run.
+the candidate, call `reject_pr` with `pr` and `head_sha` as strings copied from
+that candidate. A deterministic job labels the PR only if it is still unchanged
+at that SHA. Do not call it for dispatched, deferred, or changed-head PRs, or
+PRs you could not triage; they stay eligible for a later run.
 
 In the final run output, account for every candidate with its problem verdict,
 fix verdict, evidence, and dispatch status. For candidates not dispatched,

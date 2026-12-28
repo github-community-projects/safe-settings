@@ -1136,11 +1136,13 @@ already using that app configuration or port 3000 before running.
 
 **Actions → PR Triage** runs daily or on demand. It reviews open fix PRs,
 including drafts, younger than 30 days without the `triaged` label and sends
-confirmed fixes to **PR Triage Validation**. The validation run updates the PR branch,
-handles eligible fork CI approvals, checks CI, runs a security review, and
-selects smoke phases. Its job summaries include the tested SHA and an advisory
-`true`/`false` approval recommendation. It does not submit a PR approval or
-fix findings. Review findings in the run summaries.
+confirmed fixes to **PR Triage Validation**. The validation run updates the PR
+branch, handles eligible fork CI approvals, waits for every reported check and
+every check required by the base branch's rulesets or branch protection, runs a
+security review of the PR diff, and selects smoke phases. Its job summaries
+include the tested SHA and an advisory `true`/`false` approval recommendation.
+It does not submit a PR approval or fix findings. Review findings in the run
+summaries.
 
 Processed PRs receive `triaged`, which excludes them from later runs, plus one
 outcome label:
@@ -1148,12 +1150,16 @@ outcome label:
 | Label | Applied when |
 |---|---|
 | `triage:approve-recommended` | Validation completed and the recommendation is `true` |
-| `triage:changes-needed` | Validation ran and the recommendation is `false` |
+| `triage:changes-needed` | Validation found a merge conflict, failed checks, security findings, failed smoke tests, or no targeted smoke phase, or the decision model returned `false` |
 | `triage:not-confirmed` | Triage could not confirm the problem or the fix, so validation did not run |
 
-PRs whose head changed during processing, PRs deferred by the dispatch limit,
-and PRs that triage could not assess stay unlabeled for a later run. Remove
-`triaged` to re-triage a PR.
+Labels are applied only after rechecking that the PR head and the live base
+branch are unchanged, and applying one outcome removes the others. PRs whose
+head or base changed during processing, PRs deferred by the dispatch limit, PRs
+that triage could not assess, and inconclusive validation (for example a
+download or token failure, a check timeout, an inconclusive security review, or
+smoke tests blocked by environment protection) stay unlabeled for a later run.
+Remove `triaged` to re-triage a PR.
 Agentic Workflows allows at most 50 validation dispatches per triage run;
 the triage summary lists any qualifying PRs deferred by that limit.
 
@@ -1172,15 +1178,19 @@ off administrator bypass. Keep the smoke credentials in that environment,
 not in repository or organization secrets. A reviewer must verify the
 requested PR revision before releasing the credentials: the trusted workflow
 checks out and executes that exact PR SHA, including from forks. PR Triage
-Validation confirms the PR is still eligible and unchanged just before
-requesting smoke tests. The smoke workflow only accepts a pinned SHA from a
+Validation confirms the PR is still eligible and unchanged in a separate job,
+without Copilot steps, just before requesting smoke tests. Selected phases are
+expanded with the phases that create the fixtures they depend on. The smoke workflow only accepts a pinned SHA from a
 default-branch caller. Without these protections, automated smoke tests are
 blocked.
 
 Fork CI auto-approval is limited to the read-only Node CI and CodeQL workflows
 for an unambiguous PR head on the default base branch, with no changed
-workflow or local action files. It never approves deployment environments
-or release workflows. If no smoke phase applies, triage requests all phases
+workflow or local action files. After a branch update, the new head must have
+exactly the tree of the expected merge of the reviewed SHA and base. It never
+approves deployment environments or release workflows. The security review
+sees only the precomputed PR diff with read-only file tools, and the PR's
+`.gitattributes` cannot hide changed lines from it. If no smoke phase applies, triage requests all phases
 and files a separate coverage issue for Copilot; an all-phase run alone does
 not establish targeted coverage.
 

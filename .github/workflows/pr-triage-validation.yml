@@ -33,6 +33,7 @@ jobs:
     outputs:
       head: ${{ steps.update.outputs.head }}
       base: ${{ steps.update.outputs.base }}
+      result: ${{ steps.update.outputs.result }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -72,14 +73,15 @@ jobs:
       HEAD_SHA: ${{ needs.update.outputs.head }}
       BASE_SHA: ${{ needs.update.outputs.base }}
     outputs:
+      checks: ${{ steps.checks.outputs.result }}
       phase: ${{ steps.phases.outputs.phase }}
-      smoke_ready: ${{ steps.gate.outputs.ready }}
       security: ${{ steps.security.outputs.status }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Wait for checks on the updated PR
+      - id: checks
+        name: Wait for checks on the updated PR
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/pr-triage.sh checks
@@ -99,16 +101,31 @@ jobs:
         env:
           COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
         run: bash .github/scripts/pr-triage.sh phases
+
+  # Runs in a fresh job so no Copilot step shares a runner with this credential.
+  gate:
+    needs: [update, review]
+    if: needs.review.outputs.security == 'clean'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HEAD_SHA: ${{ needs.update.outputs.head }}
+      BASE_SHA: ${{ needs.update.outputs.base }}
+    outputs:
+      ready: ${{ steps.gate.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - id: gate
-        name: Verify smoke-test environment protection
-        if: steps.security.outputs.status == 'clean'
+        name: Recheck the PR and verify smoke-test environment protection
         env:
           GH_TOKEN: ${{ secrets.PR_TRIAGE_TOKEN }}
         run: bash .github/scripts/pr-triage.sh smoke-gate
 
   smoke:
-    needs: [update, review]
-    if: needs.review.outputs.smoke_ready == 'true'
+    needs: [update, review, gate]
+    if: needs.gate.outputs.ready == 'true'
     uses: ./.github/workflows/smoke-tests.yml
     with:
       head_sha: ${{ needs.update.outputs.head }}
@@ -116,7 +133,7 @@ jobs:
 
   report:
     if: always() && github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch'
-    needs: [update, approve-fork-ci, review, smoke]
+    needs: [update, approve-fork-ci, review, gate, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -125,11 +142,14 @@ jobs:
       HEAD_SHA: ${{ needs.update.outputs.head }}
       BASE_SHA: ${{ needs.update.outputs.base }}
       UPDATE_RESULT: ${{ needs.update.result }}
+      UPDATE_OUTCOME: ${{ needs.update.outputs.result }}
       FORK_CI_RESULT: ${{ needs.approve-fork-ci.result }}
       REVIEW_RESULT: ${{ needs.review.result }}
+      CHECKS_OUTCOME: ${{ needs.review.outputs.checks }}
       SECURITY_RESULT: ${{ needs.review.outputs.security }}
+      GATE_RESULT: ${{ needs.gate.result }}
+      SMOKE_READY: ${{ needs.gate.outputs.ready }}
       SMOKE_RESULT: ${{ needs.smoke.result }}
-      SMOKE_READY: ${{ needs.review.outputs.smoke_ready }}
       PHASE: ${{ needs.review.outputs.phase }}
     steps:
       - uses: actions/checkout@v6
@@ -140,7 +160,7 @@ jobs:
         run: bash .github/scripts/pr-triage.sh install
       - name: Create or locate a smoke coverage issue
         id: coverage
-        if: always() && needs.review.outputs.smoke_ready == 'true' && needs.review.outputs.phase == ''
+        if: always() && needs.gate.outputs.ready == 'true' && needs.review.outputs.phase == ''
         env:
           GH_TOKEN: ${{ secrets.PR_TRIAGE_ISSUES_TOKEN }}
         run: bash .github/scripts/pr-triage.sh coverage
@@ -156,7 +176,7 @@ jobs:
         run: bash .github/scripts/pr-triage.sh report
 
   label:
-    if: always() && needs.report.outputs.decision != ''
+    if: always() && (needs.report.outputs.decision == 'true' || needs.report.outputs.decision == 'false')
     needs: [update, report]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -166,6 +186,7 @@ jobs:
       pull-requests: write
     env:
       HEAD_SHA: ${{ needs.update.outputs.head }}
+      BASE_SHA: ${{ needs.update.outputs.base }}
       DECISION: ${{ needs.report.outputs.decision }}
     steps:
       - uses: actions/checkout@v6
