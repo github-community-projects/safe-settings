@@ -431,13 +431,25 @@ Refer to [Status checks](docs/status-checks.md).
 ### Performance
 When there are 1000s of repos to be managed -- and there is a global settings change -- safe-settings will have to work efficiently and only make the necessary API calls.
 
-The app also has to complete the work within an hour: the lifetime of the GitHub app token.
+The app should also complete the work within about an hour. GitHub App installation tokens expire after an hour; Probot's Octokit client caches each token for 59 minutes and fetches a new one automatically on the next request, but syncs that run longer than an hour carry more operational risk (see [Large organizations](#large-organizations)).
 
 To address these constraints the following design decisions have been implemented:
 1. `Probot` automatically handles `rate` and `abuse` limits.
 2. Instead of loading all the repo contents from `.github/repos/*`, it will selectively load the specific repo file based on which `repo` settings has changed, or a subset of the repo files associated with `suborg` settings that has changed. The only time all the repo files will be loaded is if there is a `global` settings file change.
 3. The PR check will only provide a summary of errors and changes. (Providing the details of changes for 1000s of repos will error out.)
 4. To ensure it handles updates to GitHub intelligently, it will compare the changes with the settings in GitHub, and  will call the API only if there are `real` changes.
+
+#### Write throttling
+Probot's Octokit throttling allows about one write request (`POST`, `PATCH`, `PUT`, `DELETE`) per second for each installation (org) in each process. Different orgs are throttled independently, so one pod can write to several orgs at once. Without `REDIS_URL`, each pod has its own limit; with Redis, the limit is shared by all pods.
+
+As a result, sync time is driven mostly by the number of writes, not by CPU. A change that needs one write per repo takes at least about 50 minutes for 3,000 repos. Scheduled full syncs (`CRON`) process installations one after another, so their duration is roughly the sum of each org's write time.
+
+#### Large organizations
+`repository:` settings in `.github/settings.yml` apply to every repo in the org. In an org with thousands of repos, one change can therefore take more than an hour. Sync progress is held in memory, so a pod restart, deployment, or autoscaler scale-down during the run stops it partway through, with no automatic resume.
+
+For orgs with more than about 3,000 repos, avoid `repository:` entries in `.github/settings.yml`. Put them in suborg (`.github/suborgs/*.yml`) or repo (`.github/repos/*.yml`) files instead, so each change touches fewer repos. If org-wide repository settings are unavoidable, apply them during a maintenance window, prevent pods from being scaled down while the sync runs, and check the results afterward.
+
+For Kubernetes replica counts, autoscaling, resources and probes, see [Scaling and resources](docs/deploy.md#scaling-and-resources).
 
 #### Comparing changes with GitHub
 To determine if there are `real` changes, the code will generate a detailed list of `additions`, `modifications`, and `deletions` compared to the settings in GitHub:
@@ -564,6 +576,8 @@ Here is a screenshot of what the users will see in the `checkrun` page:
 
 ### Error handling
 The app creates a `Check` at the end of its processing to indicate if there were any errors. The `Check` is called `safe-settings` and corresponds to the latest commit on the `default` branch of the `admin` repo.
+
+If you change the app code, follow [Error handling in app code](.github/CONTRIBUTING.md#error-handling-in-app-code). An error that nothing catches crashes the process and stops every sync running on that pod.
 
 Here is an example of a `checkrun` result:
 <p>
@@ -1013,7 +1027,7 @@ The repository includes an end-to-end smoke test script (`smoke-test.js`) that v
 The smoke test uses **two authentication methods**:
 
 - **GitHub App token** (via `APP_ID` + `PRIVATE_KEY`) — used for the majority of tests: creating configs, merging PRs, validating repos, teams, rulesets, custom properties, etc.
-- **Fine-grained PAT** (via `GH_TOKEN`) — used **only** in Phase 2 (team removal) and Phase 3 (rogue ruleset creation). These drift-remediation tests must appear as a human action because safe-settings ignores webhook events where `sender.type` is `Bot`.
+- **Fine-grained PAT** (via `GH_TOKEN`) — used in Phases 2 (team removal), 3 (rogue ruleset creation), and 15 (ruleset drift). These drift-remediation tests must appear as a human action because safe-settings ignores webhook events where `sender.type` is `Bot`.
 
 ### Configuration
 
@@ -1027,7 +1041,7 @@ Add the following to your `.env` file:
 | `WEBHOOK_PROXY_URL` | Smee.io proxy URL for webhooks | Yes |
 | `ADMIN_REPO` | Admin repo name (default: `admin`) | No |
 | `CONFIG_PATH` | Config path within admin repo (default: `.github`) | No |
-| `GH_TOKEN` | Fine-grained PAT with org admin + repo permissions | Yes |
+| `GH_TOKEN` | Fine-grained PAT with org admin + repo permissions | Phases 2, 3, and 15 |
 | `SMOKE_VERBOSE` | Set to `1` to show live safe-settings logs | No |
 
 ### Running
@@ -1080,6 +1094,129 @@ npm run smoke-test:phase -- 1-3 interactive
 node smoke-test.js --phase 1-3 --interactive
 ```
 
+### Running from GitHub Actions
+
+Use **Actions → Smoke Tests → Run workflow**. Set `phase` to a number, list, or
+range (for example, `23`, `22,24`, or `22-24`), or leave it blank for the full
+suite. Enable `verbose` to stream app logs. For `--interactive`, run the
+script directly in a terminal; workflow runners cannot answer its prompts.
+
+Create a GitHub Actions environment named `smoke-tests` and configure its
+secrets: `GH_ORG`, `APP_ID`, `PRIVATE_KEY`, `WEBHOOK_SECRET`, and
+`WEBHOOK_PROXY_URL`. Add `GH_TOKEN` for drift phases. Optional secrets are
+`ADMIN_REPO`, `CONFIG_PATH`, `GH_ENTERPRISE`, `SMOKE_APP_SLUGS` (or
+`SMOKE_APP_SLUG`), `SMOKE_NR_USER`, `SMOKE_NR_APP_SLUG`, `LOG_LEVEL`, and
+`LOG_FORMAT`. Use a **dedicated test organization and admin repository**:
+setup and teardown modify the admin repo and can delete existing smoke fixtures
+even when you select a single phase.
+
+If a run is cancelled, a final workflow step restores the test org, including
+any Phase 17 app installation selections, from state saved during the run.
+Locally, set `SMOKE_STATE_FILE` to a path to get the same protection: an
+interrupted run leaves its fixture state there, and
+`node smoke-test.js --teardown-only` cleans it up.
+
+To run the dispatch workflow locally with [Nektos `act`](https://nektosact.com)
+(v0.2.86 or later), put Node 22 on your `PATH` and use your local `.env` as
+the secrets file:
+
+```bash
+act workflow_dispatch -W .github/workflows/smoke-tests.yml \
+  -P ubuntu-latest=-self-hosted --env-file /dev/null \
+  --secret-file .env --input phase=23
+```
+
+`-P ubuntu-latest=-self-hosted` runs the job directly on your machine in a
+temporary workspace instead of in a container. If your machine needs a wrapper
+command to reach the npm registry, pass it as a prefix with
+`--env SMOKE_NPM_WRAPPER='<command> --'`. Stop any Safe Settings process
+already using that app configuration or port 3000 before running.
+
+#### Automated PR triage
+
+**Actions → PR Triage** runs daily or on demand. It reviews open fix PRs,
+including drafts, younger than 30 days without the `triaged` label and sends
+confirmed fixes to **PR Triage Validation**. Validation first requires a PR
+Triage run from the last 3 days, on the default branch and with threat
+detection passed, that dispatched the PR at the same SHA, so a manual dispatch
+without that verdict stops before changing anything. It then updates the PR
+branch, handles eligible fork CI approvals, waits for every reported check and
+every check required by the base branch's rulesets or branch protection, runs a
+security review of the PR diff, and selects smoke phases. Its job summaries
+include the tested SHA and an advisory `true`/`false` approval recommendation.
+Before recommending or labeling approval, it checks again that no check failed
+and no workflow run is awaiting approval. It does not submit a PR approval or
+fix findings. Review findings in the run summaries.
+
+Processed PRs receive `triaged`, which excludes them from later runs, plus one
+outcome label:
+
+| Label | Applied when |
+|---|---|
+| `triage:approve-recommended` | Validation completed and the recommendation is `true` |
+| `triage:changes-needed` | Validation found a merge conflict, a behind fork branch that disallows maintainer edits (the author must update it), failed checks, security findings, failed smoke tests, or no targeted smoke phase, or the decision model returned `false` |
+| `triage:not-confirmed` | Triage could not confirm the problem or the fix, so validation did not run |
+| `triage:needs-maintainer` | Workflow runs for the PR are awaiting approval that triage cannot give, for example because the PR changes workflow or local action files, changed files are binary or contain NUL bytes and need manual review, or the `smoke-tests` environment is missing secrets needed by the selected phases; validation stopped early |
+
+Labels are applied only after rechecking that the PR head, its base branch, and
+that branch's live tip are unchanged, and applying one outcome removes the
+others. PRs whose head or base changed during processing (including a
+retarget), PRs deferred by the dispatch limit, PRs that triage could not
+assess, and inconclusive validation (for example a download or token failure, a
+check timeout, an inconclusive security review, or a smoke workflow that was
+blocked, rejected, or failed during setup) stay unlabeled for a later run. Only
+a failed smoke test step counts as a smoke-test finding. Missing smoke secrets,
+including `GH_ENTERPRISE` and `SMOKE_APP_SLUGS` when Phase 17 is selected, are
+labeled `triage:needs-maintainer` instead of being retried daily.
+Remove `triaged` to re-triage a PR.
+The triage agent reads GitHub content at `min-integrity: unapproved`, so it
+sees PRs and comments from contributors and first-time contributors but not
+from first-time GitHub users (`FIRST_TIMER`) or authors with no association
+(`NONE`). Those PRs are left out of the candidate list and need manual triage.
+Agentic Workflows allows at most 50 validation dispatches per triage run;
+the triage summary lists any qualifying PRs deferred by that limit.
+
+Configure these repository secrets before enabling triage:
+
+| Secret | Purpose |
+|---|---|
+| `COPILOT_GITHUB_TOKEN` | Copilot CLI inference, including `/security-review` and decision models |
+| `PR_TRIAGE_TOKEN` | Branch updates that trigger CI, Actions run approval, and environment policy reads. Scope it to this repository with Pull requests and Actions write, Contents read (Contents write if required by the update-branch endpoint for the credential type), and Environments read. |
+| `PR_TRIAGE_ISSUES_TOKEN` | Issue creation and assignment to Copilot. Use a credential for a user with Copilot coding agent access and repository Issues write permission. |
+
+For triage to run credentialed smoke tests, configure the `smoke-tests`
+environment to allow **only the default branch** using a custom deployment
+branch policy and require reviewers from a small, trusted list. Because those
+reviewers and repository administrators are trusted, self-review and
+administrator bypass may stay enabled. Keep the smoke credentials in that environment,
+not in repository or organization secrets. A reviewer must verify the
+requested PR revision before releasing the credentials: the trusted workflow
+checks out and executes that exact PR SHA, including from forks. PR Triage
+Validation confirms the PR is still eligible and unchanged in a separate job,
+without Copilot steps, just before requesting smoke tests. Selected phases are
+expanded with the phases that create the fixtures they depend on. The smoke workflow validates every reusable call and only accepts a pinned
+SHA from a default-branch caller. It runs the default branch's `smoke-test.js`
+with `node` against the PR's code, so the assertions and phase selection come
+from the default branch, and a run counts as passing only when the harness
+records that every planned phase completed with no failures. The PR's code
+still runs inside the harness and through `npm start`, so the security review
+and maintainer review remain the defense against a deliberately malicious PR. Without these protections, automated smoke tests are
+blocked.
+
+Fork CI auto-approval is limited to the read-only Node CI and CodeQL workflows
+for an unambiguous PR head on the default base branch, with no changed
+workflow or local action files. After a branch update, the new head must have
+exactly the tree of the expected merge of the reviewed SHA and base. It never
+approves deployment environments or release workflows. Runs it cannot approve,
+including runs that appear while validation waits for checks, are listed in the
+run summary, and the PR is labeled `triage:needs-maintainer` instead of waiting
+for checks that cannot report. After reviewing the PR and approving those runs, remove
+`triaged` to re-triage it. The security review
+sees only the precomputed PR diff with read-only file tools, and the PR's
+`.gitattributes` cannot hide changed lines from it. If no smoke phase applies, triage requests all phases
+and files a separate coverage issue for Copilot; an all-phase run alone does
+not establish targeted coverage.
+
 ### What it tests
 
 The smoke test runs the following phases:
@@ -1094,7 +1231,7 @@ The smoke test runs the following phases:
 | **Phase 5** | Creates a property-targeted suborg config, verifies suborg rulesets apply to two matching repos, then changes one repo's custom property and verifies the ruleset is removed only from the repo that no longer matches |
 | **Phase 6** | Archives `demo-repo-service1` and verifies the repo is archived |
 | **Phase 7** | Creates `demo-repo-service2` and verifies suborg rulesets are inherited |
-| **Phase 7b** | Tests external group team sync |
+| **Phase 7b** | Tests external group team sync (selecting Phase 7 also runs it) |
 | **Phase 8** | Creates org-level settings (custom repository roles + org rulesets) and verifies they are applied |
 | **Phase 10** | Validates `disable_plugins` — ensures disabled plugins are skipped |
 | **Phase 11** | Validates `additive_plugins` — verifies additive-mode plugin behaviour |
