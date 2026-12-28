@@ -29,8 +29,13 @@ jobs:
   update:
     if: github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     outputs:
+      triage_run: ${{ steps.verify.outputs.triage_run }}
       head: ${{ steps.update.outputs.head }}
       base: ${{ steps.update.outputs.base }}
       base_ref: ${{ steps.update.outputs.base_ref }}
@@ -39,6 +44,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - id: verify
+        name: Verify that PR Triage confirmed the reviewed SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/pr-triage.sh verify
       - id: update
         name: Update the PR from its base branch
         env:
@@ -148,12 +158,19 @@ jobs:
     needs: [update, approve-fork-ci, review, gate, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+      statuses: read
     outputs:
       decision: ${{ steps.report.outputs.decision }}
     env:
       HEAD_SHA: ${{ needs.update.outputs.head }}
       BASE_SHA: ${{ needs.update.outputs.base }}
       BASE_REF: ${{ needs.update.outputs.base_ref }}
+      TRIAGE_RUN: ${{ needs.update.outputs.triage_run }}
       UPDATE_RESULT: ${{ needs.update.result }}
       UPDATE_OUTCOME: ${{ needs.update.outputs.result }}
       FORK_CI_RESULT: ${{ needs.approve-fork-ci.result }}
@@ -198,9 +215,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
+      checks: read
       contents: read
       issues: write
       pull-requests: write
+      statuses: read
     env:
       HEAD_SHA: ${{ needs.update.outputs.head }}
       BASE_SHA: ${{ needs.update.outputs.base }}

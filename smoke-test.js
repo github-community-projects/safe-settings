@@ -151,6 +151,10 @@ const createdBranches = new Map()
 // When SMOKE_STATE_FILE is set, fixture state is persisted so an interrupted
 // run (e.g. a cancelled workflow) can be cleaned up with --teardown-only.
 const STATE_FILE = process.env.SMOKE_STATE_FILE || ''
+// When SMOKE_RESULT_FILE is set, a completed run records its planned and
+// completed phases and assertion counts so callers need not trust the exit code alone.
+const RESULT_FILE = process.env.SMOKE_RESULT_FILE || ''
+const completedPhases = []
 
 function saveState () {
   if (!STATE_FILE) return
@@ -233,6 +237,7 @@ async function runPhase (label, fn) {
   assertSafeSettingsRunning()
   await fn()
   assertSafeSettingsRunning()
+  completedPhases.push(label)
   if (!INTERACTIVE) return 'continue'
   const action = await pause(label)
   if (action === 'skip') skipNext = true
@@ -4367,6 +4372,14 @@ async function main () {
     console.log()
   }
 
+  if (RESULT_FILE) {
+    fs.writeFileSync(RESULT_FILE, JSON.stringify({
+      planned: phases.map(([label]) => label),
+      completed: completedPhases,
+      passed: passCount,
+      failed: failCount
+    }))
+  }
   process.exit(failCount > 0 ? 1 : 0)
 }
 

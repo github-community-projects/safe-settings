@@ -1136,13 +1136,17 @@ already using that app configuration or port 3000 before running.
 
 **Actions → PR Triage** runs daily or on demand. It reviews open fix PRs,
 including drafts, younger than 30 days without the `triaged` label and sends
-confirmed fixes to **PR Triage Validation**. The validation run updates the PR
+confirmed fixes to **PR Triage Validation**. Validation first requires a PR
+Triage run from the last 3 days, on the default branch and with threat
+detection passed, that dispatched the PR at the same SHA, so a manual dispatch
+without that verdict stops before changing anything. It then updates the PR
 branch, handles eligible fork CI approvals, waits for every reported check and
 every check required by the base branch's rulesets or branch protection, runs a
 security review of the PR diff, and selects smoke phases. Its job summaries
 include the tested SHA and an advisory `true`/`false` approval recommendation.
-It does not submit a PR approval or fix findings. Review findings in the run
-summaries.
+Before recommending or labeling approval, it checks again that no check failed
+and no workflow run is awaiting approval. It does not submit a PR approval or
+fix findings. Review findings in the run summaries.
 
 Processed PRs receive `triaged`, which excludes them from later runs, plus one
 outcome label:
@@ -1186,8 +1190,13 @@ requested PR revision before releasing the credentials: the trusted workflow
 checks out and executes that exact PR SHA, including from forks. PR Triage
 Validation confirms the PR is still eligible and unchanged in a separate job,
 without Copilot steps, just before requesting smoke tests. Selected phases are
-expanded with the phases that create the fixtures they depend on. The smoke workflow only accepts a pinned SHA from a
-default-branch caller. Without these protections, automated smoke tests are
+expanded with the phases that create the fixtures they depend on. The smoke workflow validates every reusable call and only accepts a pinned
+SHA from a default-branch caller. It runs the default branch's `smoke-test.js`
+with `node` against the PR's code, so the assertions and phase selection come
+from the default branch, and a run counts as passing only when the harness
+records that every planned phase completed with no failures. The PR's code
+still runs inside the harness and through `npm start`, so the security review
+and maintainer review remain the defense against a deliberately malicious PR. Without these protections, automated smoke tests are
 blocked.
 
 Fork CI auto-approval is limited to the read-only Node CI and CodeQL workflows

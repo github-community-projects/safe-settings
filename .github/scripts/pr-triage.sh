@@ -67,6 +67,34 @@ verify_merge() {
   [[ $expected == "$actual" ]] || fail 'Updated PR head does not match the expected base merge; re-triage it.'
 }
 
+# Manual dispatch carries no problem/fix verdict, so require a recent PR Triage
+# run on the default branch whose threat-checked agent output dispatched this PR
+# at the reviewed SHA.
+verify_triage() {
+  local since run_id detection dir
+  since=$(jq -nr 'now - 3 * 86400 | todate')
+  while read -r run_id; do
+    [[ $run_id =~ ^[0-9]+$ ]] || continue
+    detection=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
+      --jq '[.jobs[] | select(.name == "detection") | .conclusion] | join(",")') || continue
+    [[ $detection == success ]] || continue
+    dir="$triage_dir/triage-$run_id"
+    gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name agent --dir "$dir" > /dev/null 2>&1 || continue
+    if jq -e --arg pr "$PR" --arg sha "$REVIEWED_SHA" '
+      any(.items[]?; .type == "dispatch_workflow" and .workflow_name == "pr-triage-validation"
+        and .inputs.pr == $pr and .inputs.head_sha == $sha)
+    ' "$dir/agent_output.json" > /dev/null 2>&1; then
+      output triage_run "$run_id"
+      note "Problem and fix confirmed by PR Triage run [$run_id]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id)."
+      return
+    fi
+  done < <(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/pr-triage.lock.yml/runs" \
+    -f branch="$GITHUB_REF_NAME" -f created=">=$since" -F per_page=100 \
+    --jq '.workflow_runs[] | select(.path == ".github/workflows/pr-triage.lock.yml"
+      and (.event == "schedule" or .event == "workflow_dispatch")) | .id')
+  fail "No PR Triage run on $GITHUB_REF_NAME in the last 3 days confirmed PR #$PR at $REVIEWED_SHA."
+}
+
 update() {
   local data base base_ref head comparison parents
   data=$(pr_data)
@@ -216,8 +244,48 @@ required_checks() {
   printf '%s\n%s\n' "$rules" "$protection" | sort -u | jq -Rsc 'split("\n") | map(select(length > 0))'
 }
 
+# One snapshot of the head's checks: passed, failed, pending, needs-maintainer or error.
+check_state() {
+  local required=$1 checks rc waiting
+  # Fork runs can be created or rerun at any time; their checks never report.
+  waiting=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" \
+    -f head_sha="$HEAD_SHA" -f status=action_required --jq .total_count) || { echo error; return; }
+  if ((waiting > 0)); then
+    note "Maintainer action needed: $waiting workflow run(s) for \`$HEAD_SHA\` await approval. Approve them, then remove \`triaged\` to re-triage the PR."
+    echo needs-maintainer
+    return
+  fi
+  rc=0
+  checks=$(gh pr checks "$PR" --repo "$GITHUB_REPOSITORY" --json name,bucket,link) || rc=$?
+  case "$rc" in 0|1|8) ;; *) echo error; return ;; esac
+  if [[ -z $checks || $checks == '[]' ]]; then echo pending; return; fi
+  if jq -e 'any(.[]; .bucket == "fail" or .bucket == "cancel")' <<< "$checks" >/dev/null; then
+    jq -r '.[] | select(.bucket == "fail" or .bucket == "cancel") | "- \(.name): \(.bucket) \(.link)"' \
+      <<< "$checks" >> "$GITHUB_STEP_SUMMARY"
+    echo failed
+    return
+  fi
+  # Required checks that have not started are absent from the rollup.
+  if jq -e --argjson required "$required" '
+    all(.[]; .bucket == "pass" or .bucket == "skipping")
+    and ([.[].name] as $names | all($required[]; . as $r | any($names[]; . == $r)))
+  ' <<< "$checks" >/dev/null; then
+    echo passed
+  else
+    echo pending
+  fi
+}
+
+# Checks can change after validation starts, for example a rerun or a new fork
+# run awaiting approval, so recommendations take a fresh snapshot.
+recheck() {
+  local required
+  required=$(required_checks "$BASE_REF") || { echo error; return; }
+  check_state "$required"
+}
+
 checks() {
-  local checks rc required pending
+  local required state
   required=$(required_checks "$BASE_REF") || {
     output result error
     fail 'Unable to read required checks for the base branch.'
@@ -225,38 +293,18 @@ checks() {
   note "Required checks: \`$(jq -r 'if length == 0 then "none configured" else join(", ") end' <<< "$required")\`"
   for ((i=0; i<50; i++)); do
     require_current
-    # Fork runs can be created after the approval job finishes; their checks never report.
-    pending=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" \
-      -f head_sha="$HEAD_SHA" -f status=action_required --jq .total_count) || {
-      output result error
-      fail 'Unable to query workflow runs awaiting approval.'
-    }
-    if ((pending > 0)); then
-      output result needs-maintainer
-      note "Maintainer action needed: $pending workflow run(s) for \`$HEAD_SHA\` await approval. Approve them, then remove \`triaged\` to re-triage the PR."
-      fail 'Workflow runs for this SHA need maintainer approval.'
-    fi
-    rc=0
-    checks=$(gh pr checks "$PR" --repo "$GITHUB_REPOSITORY" --json name,bucket,link) || rc=$?
-    case "$rc" in 0|1|8) ;; *) output result error; fail "Unable to query PR checks (exit $rc)." ;; esac
-    if [[ -n $checks && $checks != '[]' ]]; then
-      if jq -e 'any(.[]; .bucket == "fail" or .bucket == "cancel")' <<< "$checks" >/dev/null; then
-        jq -r '.[] | select(.bucket == "fail" or .bucket == "cancel") | "- \(.name): \(.bucket) \(.link)"' \
-          <<< "$checks" >> "$GITHUB_STEP_SUMMARY"
-        output result failed
-        fail 'PR checks failed or were cancelled.'
-      fi
-      # Required checks that have not started are absent from the rollup.
-      if jq -e --argjson required "$required" '
-        all(.[]; .bucket == "pass" or .bucket == "skipping")
-        and ([.[].name] as $names | all($required[]; . as $r | any($names[]; . == $r)))
-      ' <<< "$checks" >/dev/null; then
+    state=$(check_state "$required")
+    case "$state" in
+      passed)
         require_current
         output result passed
         note "Checks passed for \`$HEAD_SHA\` (non-applicable checks skipped)."
         return
-      fi
-    fi
+        ;;
+      failed) output result failed; fail 'PR checks failed or were cancelled.' ;;
+      needs-maintainer) output result needs-maintainer; fail 'Workflow runs for this SHA need maintainer approval.' ;;
+      error) output result error; fail 'Unable to query PR checks or workflow runs awaiting approval.' ;;
+    esac
     sleep 30
   done
   output result timeout
@@ -395,9 +443,11 @@ coverage() {
 report() {
   local context model=unavailable decision=incomplete fresh=false selection=${PHASE:-all} reason=''
   if [[ -n $HEAD_SHA && -n $BASE_SHA && -n ${BASE_REF:-} ]] && current; then fresh=true; fi
+  local initial='not verified'
+  if [[ -n ${TRIAGE_RUN:-} ]]; then initial="confirmed by PR Triage run $TRIAGE_RUN"; fi
   context=$(cat <<EOF
 Trusted validation results for PR #$PR
-- Initial problem/fix validation: dispatched for verification
+- Initial problem/fix validation: $initial
 - Updated head: ${HEAD_SHA:-unavailable} (branch update: $UPDATE_RESULT ${UPDATE_OUTCOME:-})
 - Fork CI approval job: $FORK_CI_RESULT (${FORK_CI_OUTCOME:-not completed})
 - Checks, security review and phase selection job: $REVIEW_RESULT (checks: ${CHECKS_OUTCOME:-not completed}, diff evidence: ${EVIDENCE_OUTCOME:-not completed})
@@ -436,12 +486,20 @@ EOF
       decision=false
     elif [[ $UPDATE_RESULT == success && $FORK_CI_RESULT == success && $REVIEW_RESULT == success &&
       $GATE_RESULT == success && $SECURITY_RESULT == clean && $SMOKE_RESULT == success &&
-      ${SMOKE_TESTS:-} == success && $COVERAGE_RESULT != failure ]]; then
+      ${SMOKE_TESTS:-} == success && $COVERAGE_RESULT != failure && -n ${TRIAGE_RUN:-} ]]; then
       if [[ -z $PHASE ]]; then
         decision=false
       elif [[ $model == true || $model == false ]]; then
         decision=$model
       fi
+    fi
+    if [[ $decision == true ]]; then
+      case "$(recheck)" in
+        passed) ;;
+        failed) decision=false; note '- Checks failed after validation started.' ;;
+        needs-maintainer) decision=needs-maintainer; reason='approve the pending workflow runs' ;;
+        *) decision=incomplete; note '- Checks were pending or unavailable at the final recheck.' ;;
+      esac
     fi
     if [[ $decision != incomplete ]] && ! current; then decision=incomplete; fi
   fi
@@ -468,7 +526,7 @@ apply_outcome() {
     triage:approve-recommended) ensure_label "$outcome" 0e8a16 'PR Triage validation recommends approval' ;;
     triage:changes-needed) ensure_label "$outcome" d93f0b 'PR Triage validation found issues or missing evidence' ;;
     triage:not-confirmed) ensure_label "$outcome" fbca04 'PR Triage could not confirm the problem or the fix' ;;
-    triage:needs-maintainer) ensure_label "$outcome" 5319e7 'A maintainer must approve workflow runs, review binary changes, or fix smoke-test configuration before PR Triage can validate' ;;
+    triage:needs-maintainer) ensure_label "$outcome" 5319e7 'Maintainer must approve runs, review binary files, or fix smoke config before triage' ;;
     *) fail "Unknown triage outcome: $outcome" ;;
   esac
   for name in triage:approve-recommended triage:changes-needed triage:not-confirmed triage:needs-maintainer; do
@@ -491,6 +549,10 @@ label() {
     note '- Labels: not applied; the PR or its base changed, closed, or was triaged during validation.'
     return
   fi
+  if [[ $DECISION == true && $(recheck) != passed ]]; then
+    note '- Labels: not applied; checks changed after the report.'
+    return
+  fi
   apply_outcome "$outcome"
 }
 
@@ -508,6 +570,7 @@ reject() {
 [[ $PR =~ ^[1-9][0-9]*$ ]] && sha "$REVIEWED_SHA" || fail 'Invalid PR number or reviewed SHA.'
 case "$1" in
   install|update|approve|checks|evidence|security|phases|coverage|report|label|reject) "$1" ;;
+  verify) verify_triage ;;
   smoke-gate) smoke_gate ;;
   *) fail 'Unknown PR triage step.' ;;
 esac
