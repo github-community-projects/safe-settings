@@ -399,8 +399,11 @@ phases() {
   note "Selected smoke phases: \`$selected\`."
 }
 
+# Secrets pr-triage-validation.yml passes to smoke-tests.yml; keep both lists in sync.
+smoke_secrets=(GH_ORG APP_ID PRIVATE_KEY WEBHOOK_SECRET WEBHOOK_PROXY_URL GH_TOKEN GH_ENTERPRISE SMOKE_APP_SLUGS LOG_LEVEL LOG_FORMAT)
+
 smoke_gate() {
-  local repo_env policies
+  local repo_env policies names missing
   require_current
   repo_env=$(gh api "repos/$GITHUB_REPOSITORY/environments/smoke-tests")
   # Reviewers and administrators are trusted, so self-review and admin bypass
@@ -415,6 +418,21 @@ smoke_gate() {
       [.[].branch_policies[]] == ([.[].branch_policies[] | select(.type == "branch" and .name == $ref)])
       and ([.[].branch_policies[]] | length) == 1
     ' <<< "$policies" >/dev/null; then
+      # The caller has no environment, so a passed name missing from smoke-tests
+      # would resolve to a repository or organization secret, such as deployment
+      # credentials, in the job that runs PR code.
+      names=$(gh api --paginate "repos/$GITHUB_REPOSITORY/environments/smoke-tests/secrets?per_page=100" \
+        --jq '.secrets[].name') || {
+        output ready false
+        note 'Smoke tests blocked: could not list the smoke-tests environment secrets.'
+        return
+      }
+      missing=$(comm -23 <(printf '%s\n' "${smoke_secrets[@]}" | sort -u) <(sort -u <<< "$names") | paste -sd, -)
+      if [[ -n $missing ]]; then
+        output ready false
+        note "Smoke tests blocked: add these secrets to the smoke-tests environment so repository secrets are not used: $missing."
+        return
+      fi
       output ready true
       return
     fi
