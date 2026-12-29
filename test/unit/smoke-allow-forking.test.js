@@ -1,5 +1,7 @@
 const fs = require('fs')
 const vm = require('vm')
+const RealRepository = require('../../lib/plugins/repository')
+const MergeDeep = require('../../lib/mergeDeep')
 
 const source = fs.readFileSync(require.resolve('../../smoke-test'), 'utf8')
 const phaseSource = source.slice(
@@ -9,7 +11,7 @@ const phaseSource = source.slice(
 const missing = () => Promise.reject(Object.assign(new Error('Not Found'), { status: 404 }))
 
 describe('allow_forking smoke phase', () => {
-  let phase, github, fixture, observer, ignored, logFail
+  let phase, github, fixture, observer, ignored, logFail, Repository
   const target = { owner: 'test-org', repo: 'smoke-allow-forking' }
 
   beforeEach(() => {
@@ -30,7 +32,7 @@ describe('allow_forking smoke phase', () => {
       rest: {
         repos: {
           get: jest.fn(async () => fixture ? { data: { ...fixture } } : missing()),
-          createInOrg: jest.fn(async () => { fixture = { name: target.repo, allow_forking: false } }),
+          createInOrg: jest.fn(async () => { fixture = { name: target.repo, topics: [], allow_forking: false } }),
           update: jest.fn(async params => request('PATCH', { allow_forking: params.allow_forking })),
           delete: jest.fn(async () => { fixture = null })
         }
@@ -40,7 +42,11 @@ describe('allow_forking smoke phase', () => {
         remove: jest.fn(() => { observer = null })
       }
     }
-    class Repository {
+    github.rest.repos.update.endpoint = params => ({
+      url: 'https://api.github.com/repos/test-org/smoke-allow-forking',
+      body: JSON.stringify(params)
+    })
+    Repository = class {
       constructor (nop, client, repo, settings) {
         this.nop = nop
         this.settings = settings
@@ -74,6 +80,10 @@ describe('allow_forking smoke phase', () => {
     })
   })
 
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
   it('checks NOP, one apply and convergence, then deletes the owned fixture', async () => {
     await phase()
     expect(github.rest.repos.update).toHaveBeenCalledTimes(2)
@@ -87,6 +97,26 @@ describe('allow_forking smoke phase', () => {
     ignored = true
     await expect(phase()).rejects.toThrow('NOP detects only the allow_forking modification')
     expect(github.rest.repos.update).toHaveBeenCalledTimes(1)
+    expect(github.rest.repos.delete).toHaveBeenCalledWith(target)
+  })
+
+  it.each([false, true])('exercises the real repository plugin with allow_forking ignored=%s', async isIgnored => {
+    Repository = RealRepository
+    const compareDeep = MergeDeep.prototype.compareDeep
+    jest.spyOn(MergeDeep.prototype, 'compareDeep').mockImplementation(function (...args) {
+      this.ignorableFields = this.ignorableFields.filter(field => field !== 'allow_forking')
+      if (isIgnored) this.ignorableFields.push('allow_forking')
+      return compareDeep.apply(this, args)
+    })
+
+    if (isIgnored) {
+      await expect(phase()).rejects.toThrow('NOP detects only the allow_forking modification')
+      expect(github.rest.repos.update).toHaveBeenCalledTimes(1)
+    } else {
+      await phase()
+      expect(github.rest.repos.update).toHaveBeenCalledTimes(2)
+      expect(github.rest.repos.update).toHaveBeenLastCalledWith(expect.objectContaining({ allow_forking: false }))
+    }
     expect(github.rest.repos.delete).toHaveBeenCalledWith(target)
   })
 
