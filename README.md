@@ -1189,7 +1189,11 @@ environment to allow **only the default branch** using a custom deployment
 branch policy and require reviewers from a small, trusted list. Because those
 reviewers and repository administrators are trusted, self-review and
 administrator bypass may stay enabled. Keep the smoke credentials in that environment,
-not in repository or organization secrets. A reviewer must verify the
+not in repository or organization secrets. Triage passes `GH_ORG`, `APP_ID`,
+`PRIVATE_KEY`, `WEBHOOK_SECRET`, `WEBHOOK_PROXY_URL`, `GH_TOKEN`,
+`GH_ENTERPRISE`, `SMOKE_APP_SLUGS`, `LOG_LEVEL`, and `LOG_FORMAT` to the smoke
+workflow and blocks smoke tests unless every one of them exists in the
+`smoke-tests` environment, so same-named repository secrets are never used. A reviewer must verify the
 requested PR revision before releasing the credentials: the trusted workflow
 checks out and executes that exact PR SHA, including from forks. PR Triage
 Validation confirms the PR is still eligible and unchanged in a separate job,
