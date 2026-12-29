@@ -4029,6 +4029,87 @@ async function phase27PrCommentSummary () {
   log('Phase 27 complete')
 }
 
+async function phase28AllowForking () {
+  logPhase('Phase 28: allow_forking reconciliation')
+  const Repository = require('./lib/plugins/repository')
+  const target = { owner: ORG, repo: 'smoke-allow-forking' }
+  const targetPath = `/repos/${ORG}/${target.repo}`.toLowerCase()
+  const requireAssertion = (condition, message) => {
+    if (!assert(condition, `28: ${message}`)) throw new Error(`Phase 28: ${message}`)
+  }
+  requireAssertion(process.env.GH_ORG && orgInstallation?.target_type === 'Organization' &&
+    orgInstallation.account?.login?.toLowerCase() === ORG.toLowerCase(),
+  'explicit GH_ORG matches the authenticated test installation')
+
+  try {
+    await octokit.rest.repos.get(target)
+    throw new Error(`Phase 28 refuses to overwrite existing fixture ${target.repo}`)
+  } catch (error) {
+    if (error.status !== 404) throw error
+  }
+
+  let created = false
+  const run = async (nop, allowForking) => {
+    const errors = []
+    const writes = []
+    const logger = { debug () {}, info: log, warn: log, error: log }
+    const plugin = new Repository(nop, octokit, target, { allow_forking: allowForking }, orgInstallation.id, logger, errors)
+    const observe = async (request, options) => {
+      const endpoint = octokit.request.endpoint(options)
+      if (endpoint.method !== 'GET' && decodeURIComponent(new URL(endpoint.url).pathname).toLowerCase() === targetPath) {
+        const body = typeof endpoint.body === 'string' ? JSON.parse(endpoint.body) : endpoint.body
+        writes.push({ method: endpoint.method, body })
+      }
+      return request(options)
+    }
+    octokit.hook.wrap('request', observe)
+    let results
+    try {
+      results = await plugin.sync()
+    } finally {
+      octokit.hook.remove('request', observe)
+    }
+    requireAssertion(errors.length === 0, 'repository sync reported no errors')
+    return { results, writes, plugin }
+  }
+
+  try {
+    await octokit.rest.repos.createInOrg({ org: ORG, name: target.repo, private: true, auto_init: true })
+    created = true
+    await octokit.rest.repos.update({ ...target, allow_forking: true })
+    requireAssertion((await octokit.rest.repos.get(target)).data.allow_forking === true,
+      'fixture starts with private forking enabled; the organization must permit private forking')
+
+    const unchanged = await run(true, true)
+    requireAssertion(!unchanged.plugin.hasChanges && unchanged.results.length === 0 && unchanged.writes.length === 0,
+      'matching allow_forking produces no NOP change or write')
+
+    const preview = await run(true, false)
+    requireAssertion(preview.plugin.hasChanges && preview.results.some(result =>
+      result.plugin === 'Repository' && result.action?.modifications?.allow_forking === false) && preview.writes.length === 0,
+    'NOP reports the lone allow_forking difference without writing')
+    requireAssertion((await octokit.rest.repos.get(target)).data.allow_forking === true, 'NOP leaves the fixture unchanged')
+
+    const applied = await run(false, false)
+    requireAssertion(applied.plugin.hasChanges && applied.writes.length === 1 &&
+      applied.writes[0].method === 'PATCH' && applied.writes[0].body?.allow_forking === false,
+    'apply sends one repository PATCH disabling forking')
+    requireAssertion((await octokit.rest.repos.get(target)).data.allow_forking === false, 'repository forking is disabled')
+
+    const converged = await run(false, false)
+    requireAssertion(!converged.plugin.hasChanges && converged.writes.length === 0, 'second apply converges without a write')
+    log('Phase 28 complete')
+  } finally {
+    if (created) {
+      try {
+        await octokit.rest.repos.delete(target)
+      } catch (error) {
+        logFail(`28: could not remove owned fixture: ${error.message}`)
+      }
+    }
+  }
+}
+
 async function phase23ConfigLoading () {
   logPhase('Phase 23: Config loading')
   const ConfigManager = require('./lib/configManager')
@@ -4249,7 +4330,8 @@ async function main () {
     ['Phase 24: Organization sync targeting', phase24OrganizationSyncTargeting],
     ['Phase 25: Archived repositories', phase25ArchivedRepositories],
     ['Phase 26: Team slug comparisons', phase26TeamSlugComparison],
-    ['Phase 27: Opt-in PR comment summary', phase27PrCommentSummary]
+    ['Phase 27: Opt-in PR comment summary', phase27PrCommentSummary],
+    ['Phase 28: allow_forking reconciliation', phase28AllowForking]
   ]
 
   // Subphases such as 7b run with their numbered phase.
