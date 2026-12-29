@@ -1,5 +1,5 @@
 name: PR Triage Validation
-run-name: Validate PR #${{ inputs.pr }}
+run-name: "Validate PR #${{ inputs.pr }}"
 
 on:
   workflow_dispatch:
@@ -149,6 +149,25 @@ jobs:
     needs: [update, review, gate]
     if: needs.gate.outputs.ready == 'true'
     uses: ./.github/workflows/smoke-tests.yml
+    # Environment secrets resolve to empty unless the caller passes them by name;
+    # the smoke-tests environment's values then take precedence. Pass only these,
+    # not secrets: inherit, so PR code never runs alongside triage credentials.
+    secrets:
+      GH_ORG: ${{ secrets.GH_ORG }}
+      APP_ID: ${{ secrets.APP_ID }}
+      PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
+      WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+      WEBHOOK_PROXY_URL: ${{ secrets.WEBHOOK_PROXY_URL }}
+      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      ADMIN_REPO: ${{ secrets.ADMIN_REPO }}
+      CONFIG_PATH: ${{ secrets.CONFIG_PATH }}
+      GH_ENTERPRISE: ${{ secrets.GH_ENTERPRISE }}
+      SMOKE_APP_SLUGS: ${{ secrets.SMOKE_APP_SLUGS }}
+      SMOKE_APP_SLUG: ${{ secrets.SMOKE_APP_SLUG }}
+      SMOKE_NR_USER: ${{ secrets.SMOKE_NR_USER }}
+      SMOKE_NR_APP_SLUG: ${{ secrets.SMOKE_NR_APP_SLUG }}
+      LOG_LEVEL: ${{ secrets.LOG_LEVEL }}
+      LOG_FORMAT: ${{ secrets.LOG_FORMAT }}
     with:
       head_sha: ${{ needs.update.outputs.head }}
       phase: ${{ needs.review.outputs.phase }}

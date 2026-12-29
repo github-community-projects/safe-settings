@@ -10,6 +10,38 @@ on:
       phase:
         description: Phase number, comma-separated list, or range (empty runs all phases)
         type: string
+    # Callers must pass these by name; the smoke-tests environment supplies the values.
+    secrets:
+      GH_ORG:
+        required: true
+      APP_ID:
+        required: true
+      PRIVATE_KEY:
+        required: true
+      WEBHOOK_SECRET:
+        required: true
+      WEBHOOK_PROXY_URL:
+        required: true
+      GH_TOKEN:
+        required: false
+      ADMIN_REPO:
+        required: false
+      CONFIG_PATH:
+        required: false
+      GH_ENTERPRISE:
+        required: false
+      SMOKE_APP_SLUGS:
+        required: false
+      SMOKE_APP_SLUG:
+        required: false
+      SMOKE_NR_USER:
+        required: false
+      SMOKE_NR_APP_SLUG:
+        required: false
+      LOG_LEVEL:
+        required: false
+      LOG_FORMAT:
+        required: false
     outputs:
       config:
         description: Outcome of the configuration check; empty if approval or caller validation stopped the job first
