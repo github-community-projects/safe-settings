@@ -149,9 +149,12 @@ jobs:
     needs: [update, review, gate]
     if: needs.gate.outputs.ready == 'true'
     uses: ./.github/workflows/smoke-tests.yml
-    # Environment secrets resolve to empty unless the caller passes them by name;
-    # the smoke-tests environment's values then take precedence. Pass only these,
-    # not secrets: inherit, so PR code never runs alongside triage credentials.
+    # The caller has no environment, so it must pass each secret by name; the
+    # called job's smoke-tests environment values take precedence. The gate job
+    # blocks smoke tests unless every name below exists in that environment, so
+    # repository secrets never substitute. Keep in sync with smoke_secrets in
+    # .github/scripts/pr-triage.sh. Not secrets: inherit, which would also pass
+    # triage credentials to the job that runs PR code.
     secrets:
       GH_ORG: ${{ secrets.GH_ORG }}
       APP_ID: ${{ secrets.APP_ID }}
@@ -159,13 +162,8 @@ jobs:
       WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
       WEBHOOK_PROXY_URL: ${{ secrets.WEBHOOK_PROXY_URL }}
       GH_TOKEN: ${{ secrets.GH_TOKEN }}
-      ADMIN_REPO: ${{ secrets.ADMIN_REPO }}
-      CONFIG_PATH: ${{ secrets.CONFIG_PATH }}
       GH_ENTERPRISE: ${{ secrets.GH_ENTERPRISE }}
       SMOKE_APP_SLUGS: ${{ secrets.SMOKE_APP_SLUGS }}
-      SMOKE_APP_SLUG: ${{ secrets.SMOKE_APP_SLUG }}
-      SMOKE_NR_USER: ${{ secrets.SMOKE_NR_USER }}
-      SMOKE_NR_APP_SLUG: ${{ secrets.SMOKE_NR_APP_SLUG }}
       LOG_LEVEL: ${{ secrets.LOG_LEVEL }}
       LOG_FORMAT: ${{ secrets.LOG_FORMAT }}
     with:
