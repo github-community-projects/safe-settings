@@ -10,6 +10,10 @@ on:
       phase:
         description: Phase number, comma-separated list, or range (empty runs all phases)
         type: string
+      cleanup_artifact:
+        description: Name for the uploaded cleanup state, unique per call within a run
+        type: string
+        default: smoke-cleanup-state
     # Callers must pass these by name; the smoke-tests environment supplies the values.
     secrets:
       GH_ORG:
@@ -49,6 +53,12 @@ on:
       tests:
         description: Outcome of the smoke-test run step; empty if setup or approval stopped the job first
         value: ${{ jobs.smoke-tests.outputs.tests }}
+      failed_phases:
+        description: Comma-separated numbers of the phases with failures, plus teardown for failures outside a phase; empty if unknown
+        value: ${{ jobs.smoke-tests.outputs.failed_phases }}
+      started_phases:
+        description: Comma-separated numbers of the phases that started, plus teardown once cleanup started; empty if unknown
+        value: ${{ jobs.smoke-tests.outputs.started_phases }}
   workflow_dispatch:
     inputs:
       phase:
@@ -79,6 +89,8 @@ jobs:
       config: ${{ steps.config.outcome }}
       # A zero exit counts only with a complete result summary from the harness.
       tests: ${{ steps.results.outcome == 'success' && 'success' || (steps.run.outcome == 'success' && 'failure' || steps.run.outcome) }}
+      failed_phases: ${{ steps.phases.outputs.failed }}
+      started_phases: ${{ steps.phases.outputs.started }}
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
@@ -212,6 +224,25 @@ jobs:
             exit 1
           fi
           jq -r '"Completed \(.completed | length) phases: \(.passed) passed, \(.failed) failed."' "$SMOKE_RESULT_FILE"
+      - name: Record started and failed phases
+        id: phases
+        if: always() && steps.run.outcome != 'skipped'
+        env:
+          SMOKE_RESULT_FILE: ${{ runner.temp }}/smoke-result.json
+        run: |
+          # Phase numbers, with teardown for cleanup (and other failures outside a phase).
+          numbers='[.[] | if . == "teardown" or . == "unattributed" then "teardown"
+            else ((capture("^Phase (?<n>[0-9]+)[a-z]?:") | .n)? // empty) end] | unique | join(",")'
+          for field in started failedPhases; do
+            value=$(jq -r ".$field // [] | $numbers" "$SMOKE_RESULT_FILE" 2> /dev/null || true)
+            name=${field/failedPhases/failed}
+            if [[ $value =~ ^([0-9]+|teardown)(,([0-9]+|teardown))*$ ]]; then
+              echo "$name=$value" >> "$GITHUB_OUTPUT"
+              echo "$name phases: $value"
+            else
+              echo "No $name-phase summary is available."
+            fi
+          done
       # Cancelling stops the smoke runner before its own teardown. Restore the test
       # org (including Phase 17 app selections) from the persisted state file
       # while this job still holds the concurrency group.
@@ -229,6 +260,6 @@ jobs:
         if: always() && env.ACT != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: smoke-cleanup-state
+          name: ${{ inputs.cleanup_artifact || 'smoke-cleanup-state' }}
           path: ${{ runner.temp }}/smoke-state.json
           if-no-files-found: ignore
