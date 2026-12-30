@@ -112,6 +112,18 @@ describe('RepoSelector', () => {
       })
       expect(result).toEqual(new Set(['prop-repo-1', 'prop-repo-2']))
     })
+
+    it('quotes property values that contain spaces', async () => {
+      github.paginate.mockResolvedValue([])
+
+      const selector = new RepoSelector(github, 'my-org', log)
+      await selector.resolve({
+        custom_properties: [{ environment: 'pre production' }]
+      })
+      expect(github.request.endpoint).toHaveBeenCalledWith(
+        `/orgs/my-org/properties/values?repository_query=${encodeURIComponent('props.environment:"pre production"')}`
+      )
+    })
   })
 
   describe('combined criteria', () => {

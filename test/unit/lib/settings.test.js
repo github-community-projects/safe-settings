@@ -437,6 +437,25 @@ repository:
       })
     })
 
+    describe('getRepositoriesByProperty', () => {
+      beforeEach(() => {
+        mockSubOrg = undefined
+        settings = createSettings({ restrictedRepos: {} })
+      })
+
+      it.each([
+        [{ rule_selector: 'DEFAULT - all branches' }, 'props.rule_selector:"DEFAULT - all branches"'],
+        [{ required_checks_profile: 'strict' }, 'props.required_checks_profile:strict'],
+        [{ EDP: true }, 'props.EDP:true']
+      ])('searches for %j with the query %s', async (propertyFilter, query) => {
+        await settings.getRepositoriesByProperty('test', propertyFilter)
+
+        expect(stubContext.octokit.request.endpoint).toHaveBeenCalledWith(
+          `/orgs/test/properties/values?repository_query=${encodeURIComponent(query)}`
+        )
+      })
+    })
+
     describe('getRepoCustomPropertyValues', () => {
       beforeEach(() => {
         mockSubOrg = undefined
