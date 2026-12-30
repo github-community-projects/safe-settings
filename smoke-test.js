@@ -2980,7 +2980,7 @@ async function phase16RulesetNameResolution () {
     if (details) {
       const actors = details.bypass_actors || []
       assert(actors.some(a => a.actor_type === 'Team' && a.actor_id === teamId), `16a: Team name resolved to actor_id ${teamId}`)
-      assert(actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === 4), '16a: built-in role "maintain" resolved to actor_id 4')
+      assert(actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === 2), '16a: built-in role "maintain" resolved to actor_id 2')
       assert(actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === roleId), `16a: custom role resolved to actor_id ${roleId}`)
       // GitHub only ever stores ids; the human-friendly alias must not leak through.
       assert(actors.every(a => a.name === undefined), '16a: no "name" alias present in applied ruleset (resolved to ids)')
@@ -2996,7 +2996,7 @@ async function phase16RulesetNameResolution () {
     await deleteBranch(ORG, ADMIN_REPO, branch)
   }
 
-  // ── 16b: Modify the ruleset by name — swap built-in maintain(4) → admin(5) ──
+  // ── 16b: Modify the ruleset by name — swap built-in maintain(2) → admin(5) ──
   const modifyActors = createActors.map(a =>
     (a.actor_type === 'RepositoryRole' && a.name === 'maintain') ? { ...a, name: 'admin' } : a)
   {
@@ -3019,11 +3019,11 @@ async function phase16RulesetNameResolution () {
       const d = await getRepoRulesetDetails(ORG, 'test', rs.id)
       const actors = (d && d.bypass_actors) || []
       const hasAdmin = actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === 5)
-      const hasMaintain = actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === 4)
+      const hasMaintain = actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === 2)
       return (hasAdmin && !hasMaintain) ? d : null
-    }, { desc: 'ruleset to be updated with admin role (5) replacing maintain (4)', timeout: 90000 })
+    }, { desc: 'ruleset to be updated with admin role (5) replacing maintain (2)', timeout: 90000 })
 
-    assert(updated !== null, '16b: ruleset modified by name — maintain(4) replaced with admin(5)')
+    assert(updated !== null, '16b: ruleset modified by name — maintain(2) replaced with admin(5)')
     if (updated) {
       const actors = updated.bypass_actors || []
       assert(actors.some(a => a.actor_type === 'Team' && a.actor_id === teamId), '16b: Team bypass actor preserved across modification')
@@ -3646,6 +3646,69 @@ async function phase19BypassActorConvergence () {
   }
 }
 
+async function phase28RepositoryRoleBypass () {
+  logPhase('Phase 28: Repository role bypass actors')
+  const defaultBranch = await getDefaultBranch()
+  const repo = 'test'
+  const roles = [['maintain', 2], ['write', 4], ['admin', 5], ['explicit', 4]]
+  const ruleset = (name, actor) => ({
+    name: `smoke-role-${name}`,
+    target: 'branch',
+    enforcement: 'disabled',
+    conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } },
+    bypass_actors: [{ actor_type: 'RepositoryRole', bypass_mode: 'always', ...actor }],
+    rules: [{ type: 'deletion' }]
+  })
+  const validRulesets = roles.map(([name, id]) => ruleset(name, name === 'explicit' ? { actor_id: id } : { name }))
+  const config = rulesets => require('js-yaml').dump({ repository: { name: repo }, rulesets })
+  const requireAssertion = (condition, message) => {
+    if (!assert(condition, `28: ${message}`)) throw new Error(`Phase 28: ${message}`)
+  }
+
+  await ensureRepo(repo)
+  const branch = 'smoke-test-phase28-valid'
+  await deleteBranch(ORG, ADMIN_REPO, branch)
+  await createBranch(ORG, ADMIN_REPO, branch)
+  await createOrUpdateFile(ORG, ADMIN_REPO, `${CONFIG_PATH}/repos/${repo}.yml`, config(validRulesets), branch, '28: configure role bypass actors')
+  const pr = await createPR(ORG, ADMIN_REPO, '28: configure role bypass actors', branch, defaultBranch)
+  await sleep(WEBHOOK_SETTLE_MS)
+  const check = await waitForCheckRun(ORG, ADMIN_REPO, pr.head.sha)
+  requireAssertion(check && check.conclusion === 'success', 'valid roles pass the dry-run check')
+  if (!await safeMerge(ORG, ADMIN_REPO, pr.number)) return
+  await sleep(WEBHOOK_SETTLE_MS)
+
+  for (const [name, id] of roles) {
+    const details = await poll(async () => {
+      const found = await getRepoRuleset(ORG, repo, `smoke-role-${name}`)
+      if (!found) return null
+      const live = await getRepoRulesetDetails(ORG, repo, found.id)
+      const actors = live && live.bypass_actors
+      if (actors && actors.length === 1 && actors[0].actor_type === 'RepositoryRole' &&
+          actors[0].actor_id === id && actors[0].bypass_mode === 'always') return live
+      return null
+    }, { desc: `${name} bypass actor to resolve to ${id}`, timeout: 90000 })
+    requireAssertion(details !== null, `${name} bypass actor applied with id ${id}`)
+  }
+  await deleteBranch(ORG, ADMIN_REPO, branch)
+
+  for (const name of ['read', 'triage', 'Triage']) {
+    const invalidBranch = `smoke-test-phase28-${name.toLowerCase()}${name === 'Triage' ? '-mixed' : ''}`
+    await deleteBranch(ORG, ADMIN_REPO, invalidBranch)
+    await createBranch(ORG, ADMIN_REPO, invalidBranch)
+    const invalid = ruleset('invalid', { name })
+    await createOrUpdateFile(ORG, ADMIN_REPO, `${CONFIG_PATH}/repos/${repo}.yml`, config([...validRulesets, invalid]), invalidBranch, `28: reject ${name}`)
+    const invalidPr = await createPR(ORG, ADMIN_REPO, `28: reject ${name} bypass`, invalidBranch, defaultBranch)
+    await sleep(WEBHOOK_SETTLE_MS)
+    const invalidCheck = await waitForCheckRun(ORG, ADMIN_REPO, invalidPr.head.sha)
+    requireAssertion(invalidCheck && invalidCheck.conclusion === 'failure', `${name} fails the dry-run check`)
+    const summary = invalidCheck.output && invalidCheck.output.summary
+    requireAssertion(summary && summary.includes(name) && summary.includes('cannot bypass a ruleset') &&
+      summary.includes('write') && summary.includes('maintain') && summary.includes('admin'),
+    `${name} reports the supported bypass roles`)
+    await deleteBranch(ORG, ADMIN_REPO, invalidBranch)
+  }
+}
+
 async function phase25ArchivedRepositories () {
   logPhase('Phase 25: Archived repository request savings and unarchive')
   const Settings = require('./lib/settings')
@@ -4249,7 +4312,8 @@ async function main () {
     ['Phase 24: Organization sync targeting', phase24OrganizationSyncTargeting],
     ['Phase 25: Archived repositories', phase25ArchivedRepositories],
     ['Phase 26: Team slug comparisons', phase26TeamSlugComparison],
-    ['Phase 27: Opt-in PR comment summary', phase27PrCommentSummary]
+    ['Phase 27: Opt-in PR comment summary', phase27PrCommentSummary],
+    ['Phase 28: Repository role bypass actors', phase28RepositoryRoleBypass]
   ]
 
   // Subphases such as 7b run with their numbered phase.
