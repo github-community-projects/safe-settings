@@ -175,7 +175,7 @@ jobs:
   # When smoke tests fail, rerun the failed phases on the base branch so
   # failures the base branch already has are not blamed on the PR.
   baseline-plan:
-    needs: [update, smoke]
+    needs: [update, review, smoke]
     if: always() && needs.smoke.outputs.tests == 'failure'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -187,6 +187,7 @@ jobs:
       BASE_SHA: ${{ needs.update.outputs.base }}
       BASE_REF: ${{ needs.update.outputs.base_ref }}
       SMOKE_FAILED: ${{ needs.smoke.outputs.failed_phases }}
+      SMOKE_SELECTION: ${{ needs.review.outputs.phase }}
     outputs:
       run: ${{ steps.plan.outputs.run }}
       phase: ${{ steps.plan.outputs.phase }}
@@ -210,6 +211,7 @@ jobs:
     with:
       head_sha: ${{ needs.update.outputs.base }}
       phase: ${{ needs.baseline-plan.outputs.phase }}
+      cleanup_artifact: smoke-cleanup-state-baseline
 
   report:
     if: always() && github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch'
@@ -245,6 +247,7 @@ jobs:
       SMOKE_FAILED: ${{ needs.smoke.outputs.failed_phases }}
       BASELINE_RESULT: ${{ needs.baseline.result }}
       BASELINE_TESTS: ${{ needs.baseline.outputs.tests }}
+      BASELINE_STARTED: ${{ needs.baseline.outputs.started_phases }}
       BASELINE_FAILED: ${{ needs.baseline.outputs.failed_phases }}
       PHASE: ${{ needs.review.outputs.phase }}
       PHASE_SOURCE: ${{ needs.review.outputs.phase_source }}

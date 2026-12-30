@@ -155,7 +155,8 @@ const STATE_FILE = process.env.SMOKE_STATE_FILE || ''
 // completed phases and assertion counts so callers need not trust the exit code alone.
 const RESULT_FILE = process.env.SMOKE_RESULT_FILE || ''
 const completedPhases = []
-// Failures are attributed to the phase that was running, for base-branch comparison.
+// Started phases and failures by phase let callers compare runs on two commits.
+const startedPhases = []
 const failedPhases = new Set()
 let currentPhase = ''
 
@@ -238,6 +239,7 @@ async function runPhase (label, fn) {
     return 'skipped'
   }
   currentPhase = label
+  startedPhases.push(label)
   assertSafeSettingsRunning()
   await fn()
   assertSafeSettingsRunning()
@@ -4270,6 +4272,7 @@ async function main () {
     fs.writeFileSync(RESULT_FILE, JSON.stringify({
       planned: phases.map(([label]) => label),
       completed: completedPhases,
+      started: startedPhases,
       failedPhases: [...failedPhases],
       passed: passCount,
       failed: failCount
@@ -4354,6 +4357,7 @@ async function main () {
   }
 
   let doTeardown = true
+  let thrown
   try {
     for (const [label, fn] of phases) {
       const action = await runPhase(label, fn)
@@ -4367,13 +4371,25 @@ async function main () {
       logFail(`Aborting remaining phases: ${err.message}`)
     } else {
       failedPhases.add(currentPhase || 'unattributed')
-      writeResult()
-      throw err
+      thrown = err
     }
-  } finally {
-    currentPhase = ''
-    if (doTeardown) await teardown()
-    else log('\x1b[33m[interactive] Aborted — teardown skipped.\x1b[0m')
+  }
+  // Failures outside a phase, including in teardown, are recorded as unattributed.
+  currentPhase = ''
+  if (doTeardown) {
+    startedPhases.push('teardown')
+    try {
+      await teardown()
+    } catch (err) {
+      failedPhases.add('unattributed')
+      thrown = thrown || err
+    }
+  } else {
+    log('\x1b[33m[interactive] Aborted — teardown skipped.\x1b[0m')
+  }
+  if (thrown) {
+    writeResult()
+    throw thrown
   }
 
   console.log(`

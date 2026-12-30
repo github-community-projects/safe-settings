@@ -1205,8 +1205,8 @@ from the default branch, and a run counts as passing only when the harness
 records that every planned phase completed with no failures. A PR that changes
 `smoke-test.js` skips the automated smoke run, because the default branch's
 assertions cannot test it. When smoke phases fail, triage reruns those phases
-(with their prerequisites) against the base commit; if every failed phase also
-fails there, the PR is labeled `triage:needs-maintainer` instead of
+(with their prerequisites, or the PR's whole selection when setup or teardown
+failed) against the base commit; if every failed phase also fails there, the PR is labeled `triage:needs-maintainer` instead of
 `triage:changes-needed`. The rerun is a second deployment to the `smoke-tests`
 environment. The PR's code
 still runs inside the harness and through `npm start`, so the security review
@@ -1230,7 +1230,9 @@ not establish targeted coverage.
 Each Copilot step gets a second attempt, and the job summary shows every raw
 answer. If the security review is still inconclusive, smoke tests do not run
 and the PR stays unlabeled for a later run. If the phase selection is still not
-a list of known phases, triage runs every phase so validation can continue.
+a list of known phases, triage runs every phase so validation can continue;
+without a conclusive failure, the PR stays unlabeled so a later run can retry
+the selection.
 
 ### What it tests
 
