@@ -1221,6 +1221,11 @@ sees only the precomputed PR diff with read-only file tools, and the PR's
 and files a separate coverage issue for Copilot; an all-phase run alone does
 not establish targeted coverage.
 
+Each Copilot step gets a second attempt, and the job summary shows every raw
+answer. If the security review is still inconclusive, smoke tests do not run
+and the PR stays unlabeled for a later run. If the phase selection is still not
+a list of known phases, triage runs every phase so validation can continue.
+
 ### What it tests
 
 The smoke test runs the following phases:

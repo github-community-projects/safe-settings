@@ -80,7 +80,7 @@ jobs:
     # Checks for runs awaiting maintainer approval would never report.
     if: needs.approve-fork-ci.outputs.result != 'needs-maintainer'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 50
     permissions:
       actions: read
       contents: read
@@ -95,6 +95,7 @@ jobs:
       checks: ${{ steps.checks.outputs.result }}
       evidence: ${{ steps.evidence.outputs.result }}
       phase: ${{ steps.phases.outputs.phase }}
+      phase_source: ${{ steps.phases.outputs.selection }}
       security: ${{ steps.security.outputs.status }}
     steps:
       - uses: actions/checkout@v6
@@ -202,6 +203,7 @@ jobs:
       SMOKE_CONFIG: ${{ needs.smoke.outputs.config }}
       SMOKE_TESTS: ${{ needs.smoke.outputs.tests }}
       PHASE: ${{ needs.review.outputs.phase }}
+      PHASE_SOURCE: ${{ needs.review.outputs.phase_source }}
     steps:
       - uses: actions/checkout@v6
         with:
