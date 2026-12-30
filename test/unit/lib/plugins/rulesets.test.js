@@ -1068,12 +1068,20 @@ describe('Rulesets', () => {
     })
 
     it('pins the built-in RepositoryRole ids', async () => {
-      const expected = { read: 1, triage: 2, write: 3, maintain: 4, admin: 5 }
+      const expected = { maintain: 2, write: 4, admin: 5 }
       for (const [name, id] of Object.entries(expected)) {
         const plugin = configure([bypassRuleset({ name, actor_type: 'RepositoryRole' })], 'org')
         await plugin.resolveNamesToIds()
         expect(plugin.rulesets[0].bypass_actors[0].actor_id).toBe(id)
       }
+    })
+
+    it.each(['read', 'triage', 'Triage'])('rejects the built-in RepositoryRole %s without an API call', async name => {
+      github.request = jest.fn()
+      const plugin = configure([bypassRuleset({ name, actor_type: 'RepositoryRole' })], 'org')
+
+      await expect(plugin.resolveNamesToIds()).rejects.toThrow(`RepositoryRole '${name}' cannot bypass a ruleset`)
+      expect(github.request).not.toHaveBeenCalled()
     })
 
     it('resolves a custom RepositoryRole name via the custom-repository-roles API', async () => {

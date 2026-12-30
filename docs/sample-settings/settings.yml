@@ -294,8 +294,8 @@ rulesets:
       #   - Team           -> team slug
       #   - User           -> username
       #   - Integration    -> GitHub App slug
-      #   - RepositoryRole -> role name (built-in: read, triage, write,
-      #                       maintain, admin; or a custom role name)
+      #   - RepositoryRole -> role name (built-in: write, maintain, admin;
+      #                       or a custom role name)
       # Provide either `name` or `actor_id`, not both.
       - name: my-team
         actor_type: Team
