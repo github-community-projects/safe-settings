@@ -20,7 +20,7 @@ describe('smoke test CLI preflight', () => {
 
   it.each([
     [['--phase', '23,nope'], /Invalid smoke-test phase/],
-    [['--phase', '999'], /No matching smoke-test phases/],
+    [['--phase', '999'], /No matching smoke-test phases.*Valid phase numbers:.*\b28\b/],
     [['--phase', '15'], /GH_TOKEN env var is required/]
   ])('rejects %j before authenticating', (args, message) => {
     const result = spawnSync(process.execPath, ['smoke-test.js', ...args], {
