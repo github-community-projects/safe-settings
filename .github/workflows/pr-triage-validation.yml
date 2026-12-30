@@ -80,7 +80,7 @@ jobs:
     # Checks for runs awaiting maintainer approval would never report.
     if: needs.approve-fork-ci.outputs.result != 'needs-maintainer'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 50
     permissions:
       actions: read
       contents: read
@@ -95,6 +95,7 @@ jobs:
       checks: ${{ steps.checks.outputs.result }}
       evidence: ${{ steps.evidence.outputs.result }}
       phase: ${{ steps.phases.outputs.phase }}
+      phase_source: ${{ steps.phases.outputs.selection }}
       security: ${{ steps.security.outputs.status }}
     steps:
       - uses: actions/checkout@v6
@@ -126,7 +127,8 @@ jobs:
   # Runs in a fresh job so no Copilot step shares a runner with this credential.
   gate:
     needs: [update, review]
-    if: needs.review.outputs.security == 'clean'
+    # A PR that changes smoke-test.js needs a maintainer to run its smoke tests.
+    if: needs.review.outputs.security == 'clean' && needs.review.outputs.evidence == 'ok'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -155,7 +157,7 @@ jobs:
     # repository secrets never substitute. Keep in sync with smoke_secrets in
     # .github/scripts/pr-triage.sh. Not secrets: inherit, which would also pass
     # triage credentials to the job that runs PR code.
-    secrets:
+    secrets: &smoke-secrets
       GH_ORG: ${{ secrets.GH_ORG }}
       APP_ID: ${{ secrets.APP_ID }}
       PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
@@ -170,9 +172,50 @@ jobs:
       head_sha: ${{ needs.update.outputs.head }}
       phase: ${{ needs.review.outputs.phase }}
 
+  # When smoke tests fail, rerun the failed phases on the base branch so
+  # failures the base branch already has are not blamed on the PR.
+  baseline-plan:
+    needs: [update, review, smoke]
+    if: always() && needs.smoke.outputs.tests == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      HEAD_SHA: ${{ needs.update.outputs.head }}
+      BASE_SHA: ${{ needs.update.outputs.base }}
+      BASE_REF: ${{ needs.update.outputs.base_ref }}
+      SMOKE_FAILED: ${{ needs.smoke.outputs.failed_phases }}
+      SMOKE_SELECTION: ${{ needs.review.outputs.phase }}
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      phase: ${{ steps.plan.outputs.phase }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: plan
+        name: Plan the base-branch rerun of failed phases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/pr-triage.sh baseline-plan
+
+  # Runs only base-branch code. The gate job has already verified the
+  # environment secrets for this run.
+  baseline:
+    needs: [update, gate, baseline-plan]
+    if: always() && needs.gate.outputs.ready == 'true' && needs.baseline-plan.outputs.run == 'true'
+    uses: ./.github/workflows/smoke-tests.yml
+    secrets: *smoke-secrets
+    with:
+      head_sha: ${{ needs.update.outputs.base }}
+      phase: ${{ needs.baseline-plan.outputs.phase }}
+      cleanup_artifact: smoke-cleanup-state-baseline
+
   report:
     if: always() && github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch'
-    needs: [update, approve-fork-ci, review, gate, smoke]
+    needs: [update, approve-fork-ci, review, gate, smoke, baseline]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -201,7 +244,13 @@ jobs:
       SMOKE_RESULT: ${{ needs.smoke.result }}
       SMOKE_CONFIG: ${{ needs.smoke.outputs.config }}
       SMOKE_TESTS: ${{ needs.smoke.outputs.tests }}
+      SMOKE_FAILED: ${{ needs.smoke.outputs.failed_phases }}
+      BASELINE_RESULT: ${{ needs.baseline.result }}
+      BASELINE_TESTS: ${{ needs.baseline.outputs.tests }}
+      BASELINE_STARTED: ${{ needs.baseline.outputs.started_phases }}
+      BASELINE_FAILED: ${{ needs.baseline.outputs.failed_phases }}
       PHASE: ${{ needs.review.outputs.phase }}
+      PHASE_SOURCE: ${{ needs.review.outputs.phase_source }}
     steps:
       - uses: actions/checkout@v6
         with:
