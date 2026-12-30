@@ -2960,6 +2960,7 @@ async function phase16RulesetNameResolution () {
   const createActors = [
     { name: SMOKE_NR_TEAM, actor_type: 'Team', bypass_mode: 'always' },
     { name: 'maintain', actor_type: 'RepositoryRole', bypass_mode: 'always' },
+    { name: 'write', actor_type: 'RepositoryRole', bypass_mode: 'pull_request' },
     { name: SMOKE_NR_ROLE, actor_type: 'RepositoryRole', bypass_mode: 'pull_request' },
     ...extraActors
   ]
@@ -2987,7 +2988,8 @@ async function phase16RulesetNameResolution () {
     if (details) {
       const actors = details.bypass_actors || []
       assert(actors.some(a => a.actor_type === 'Team' && a.actor_id === teamId), `16a: Team name resolved to actor_id ${teamId}`)
-      assert(actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === 4), '16a: built-in role "maintain" resolved to actor_id 4')
+      assert(actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === 2), '16a: built-in role "maintain" resolved to actor_id 2')
+      assert(actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === 4 && a.bypass_mode === 'pull_request'), '16a: built-in role "write" resolved to actor_id 4 with pull_request bypass')
       assert(actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === roleId), `16a: custom role resolved to actor_id ${roleId}`)
       // GitHub only ever stores ids; the human-friendly alias must not leak through.
       assert(actors.every(a => a.name === undefined), '16a: no "name" alias present in applied ruleset (resolved to ids)')
@@ -3003,7 +3005,7 @@ async function phase16RulesetNameResolution () {
     await deleteBranch(ORG, ADMIN_REPO, branch)
   }
 
-  // ── 16b: Modify the ruleset by name — swap built-in maintain(4) → admin(5) ──
+  // ── 16b: Modify the ruleset by name — swap built-in maintain(2) → admin(5) ──
   const modifyActors = createActors.map(a =>
     (a.actor_type === 'RepositoryRole' && a.name === 'maintain') ? { ...a, name: 'admin' } : a)
   {
@@ -3026,17 +3028,42 @@ async function phase16RulesetNameResolution () {
       const d = await getRepoRulesetDetails(ORG, 'test', rs.id)
       const actors = (d && d.bypass_actors) || []
       const hasAdmin = actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === 5)
-      const hasMaintain = actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === 4)
+      const hasMaintain = actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === 2)
       return (hasAdmin && !hasMaintain) ? d : null
-    }, { desc: 'ruleset to be updated with admin role (5) replacing maintain (4)', timeout: 90000 })
+    }, { desc: 'ruleset to be updated with admin role (5) replacing maintain (2)', timeout: 90000 })
 
-    assert(updated !== null, '16b: ruleset modified by name — maintain(4) replaced with admin(5)')
+    assert(updated !== null, '16b: ruleset modified by name — maintain(2) replaced with admin(5)')
     if (updated) {
       const actors = updated.bypass_actors || []
+      assert(actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === 4 && a.bypass_mode === 'pull_request'), '16b: write(4) bypass actor preserved across modification')
       assert(actors.some(a => a.actor_type === 'Team' && a.actor_id === teamId), '16b: Team bypass actor preserved across modification')
       assert(actors.some(a => a.actor_type === 'RepositoryRole' && a.actor_id === roleId), '16b: custom role bypass actor preserved across modification')
     }
     await deleteBranch(ORG, ADMIN_REPO, branch)
+  }
+
+  // ── 16c: Reject built-in roles without write access in the NOP check ──────
+  for (const name of ['read', 'triage']) {
+    const branch = `smoke-test-phase16c-${name}`
+    await deleteBranch(ORG, ADMIN_REPO, branch)
+    await createBranch(ORG, ADMIN_REPO, branch)
+    try {
+      const invalidActors = [{ name, actor_type: 'RepositoryRole', bypass_mode: 'always' }]
+      await createOrUpdateFile(ORG, ADMIN_REPO, `${CONFIG_PATH}/repos/test.yml`, REPO_TEST_YML + buildNameResolutionRuleset(invalidActors), branch, `16c: reject ${name} bypass role`)
+      const pr = await createPR(ORG, ADMIN_REPO, `16c: invalid ${name} ruleset bypass role`, branch, defaultBranch)
+      await sleep(WEBHOOK_SETTLE_MS)
+      const checkRun = await waitForCheckRun(ORG, ADMIN_REPO, pr.head.sha)
+      assert(checkRun !== null, `16c: NOP check run completed for ${name}`)
+      if (checkRun) {
+        assert(checkRun.conclusion === 'failure', `16c: ${name} bypass role fails the NOP check (got: ${checkRun.conclusion})`)
+        const output = [checkRun.output?.summary, checkRun.output?.text].filter(Boolean).join('\n')
+        assert(output.includes(`RepositoryRole '${name}' cannot bypass a ruleset`), `16c: ${name} rejection is reported in the check run`)
+        assert(output.includes("Use 'write', 'maintain', 'admin', or a custom repository role"), `16c: ${name} error lists supported bypass roles`)
+      }
+    } finally {
+      // Invalid settings must never be merged; deleting the branch closes the PR.
+      await deleteBranch(ORG, ADMIN_REPO, branch)
+    }
   }
 }
 
