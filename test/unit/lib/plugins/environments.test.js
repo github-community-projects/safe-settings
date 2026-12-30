@@ -1,4 +1,5 @@
 const { when } = require('jest-when')
+const yaml = require('js-yaml')
 const Environments = require('../../../../lib/plugins/environments')
 const NopCommand = require('../../../../lib/nopcommand');
 
@@ -443,6 +444,110 @@ describe('Environments Plugin test suite', () => {
           name: 'dev',
           type: 'branch'
         }))
+      })
+    })
+  })
+
+  // custom deployment branch policy shared by two environments through a YAML anchor
+  describe('When two environments share one deployment branch policy through a YAML anchor', () => {
+    it('set the custom deployment branch policies on both environments', async () => {
+      // arrange
+      const environmentNames = ['deployment-branch-policy-custom_environment', 'deployment-branch-policy-custom_environment_legacy']
+      // represent config where both environments alias the same policy object
+      const config = yaml.load(`
+- name: ${environmentNames[0]}
+  deployment_branch_policy: &policy
+    protected_branches: false
+    custom_branch_policies:
+      - names: ['main', 'dev']
+        type: branch
+      - names: ['v*']
+        type: tag
+- name: ${environmentNames[1]}
+  deployment_branch_policy: *policy
+`)
+      const plugin = new Environments(undefined, github, { owner: org, repo }, config, log, errors)
+
+      // model existing environments with no branch policies
+      when(github.request)
+        .calledWith('GET /repos/:org/:repo/environments', { org, repo })
+        .mockResolvedValue({
+          data: {
+            environments: environmentNames.map(name => fillEnvironment({ name, deployment_branch_policy: null }))
+          }
+        })
+
+      // act - run sync() in environments.js
+      await plugin.sync().then(() => {
+        // assert - create every custom branch policy on both environments
+        environmentNames.forEach(environmentName => {
+          expect(github.request).toHaveBeenCalledWith('PUT /repos/:org/:repo/environments/:environment_name', expect.objectContaining({
+            org,
+            repo,
+            environment_name: environmentName,
+            deployment_branch_policy: {
+              protected_branches: false,
+              custom_branch_policies: true
+            }
+          }))
+          ;[['main', 'branch'], ['dev', 'branch'], ['v*', 'tag']].forEach(([name, type]) => {
+            expect(github.request).toHaveBeenCalledWith('POST /repos/:org/:repo/environments/:environment_name/deployment-branch-policies', expect.objectContaining({
+              org,
+              repo,
+              environment_name: environmentName,
+              name,
+              type
+            }))
+          })
+        })
+      })
+    })
+  })
+
+  // custom deployment branch policy already in GitHub's schema
+  describe('When the config sets a custom policy as name and type objects', () => {
+    it('detect divergence and set the custom deployment branch policy from the config', async () => {
+      // arrange
+      environmentName = 'deployment-branch-policy-custom_environment'
+      const plugin = new Environments(undefined, github, { owner: org, repo }, [
+        {
+          name: environmentName,
+          deployment_branch_policy: {
+            protected_branches: false,
+            custom_branch_policies: [
+              { name: 'main', type: 'branch' },
+              { name: 'v*', type: 'tag' }
+            ]
+          }
+        }
+      ], log, errors)
+
+      // model an existing environment with no branch policies
+      when(github.request)
+        .calledWith('GET /repos/:org/:repo/environments', { org, repo })
+        .mockResolvedValue({
+          data: {
+            environments: [
+              fillEnvironment({
+                name: environmentName,
+                deployment_branch_policy: null
+              })
+            ]
+          }
+        })
+
+      // act - run sync() in environments.js
+      await plugin.sync().then(() => {
+        // assert - create the custom branch policies
+        ;[['main', 'branch'], ['v*', 'tag']].forEach(([name, type]) => {
+          expect(github.request).toHaveBeenCalledWith('POST /repos/:org/:repo/environments/:environment_name/deployment-branch-policies', expect.objectContaining({
+            org,
+            repo,
+            environment_name: environmentName,
+            name,
+            type
+          }))
+        })
       })
     })
   })
