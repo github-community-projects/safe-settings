@@ -3768,6 +3768,110 @@ async function phase25ArchivedRepositories () {
   }
 }
 
+async function phase28SharedEnvironmentBranchPolicies () {
+  logPhase('Phase 28: Shared environment deployment branch policies')
+  const Environments = require('./lib/plugins/environments')
+  const yaml = require('js-yaml')
+  const target = { owner: ORG, repo: 'smoke-environment-policies' }
+  const config = yaml.load(`
+- name: staging
+  deployment_branch_policy: &policy
+    protected_branches: false
+    custom_branch_policies:
+      - names: [main, dev]
+        type: branch
+      - names: ['v*']
+        type: tag
+- name: production
+  deployment_branch_policy: *policy
+- name: direct
+  deployment_branch_policy:
+    protected_branches: false
+    custom_branch_policies:
+      - { name: main, type: branch }
+      - { name: dev, type: branch }
+      - { name: 'v*', type: tag }
+`)
+  const policies = [
+    { name: 'main', type: 'branch' },
+    { name: 'dev', type: 'branch' },
+    { name: 'v*', type: 'tag' }
+  ]
+  const errors = []
+  const logger = { debug () {}, info: log, error: log }
+  const requireAssertion = (condition, message) => {
+    if (!assert(condition, `28: ${message}`)) throw new Error(`Phase 28: ${message}`)
+  }
+  requireAssertion(process.env.GH_ORG && orgInstallation?.target_type === 'Organization' &&
+    orgInstallation.account?.login?.toLowerCase() === ORG.toLowerCase(),
+  'explicit GH_ORG matches the authenticated test installation')
+  requireAssertion(config[0].deployment_branch_policy === config[1].deployment_branch_policy,
+    'YAML parser preserves the shared policy anchor')
+
+  let created = false
+  try {
+    try {
+      await octokit.rest.repos.get(target)
+      throw new Error(`Phase 28 refuses to overwrite ${target.repo}`)
+    } catch (error) {
+      if (error.status !== 404) throw error
+    }
+    await octokit.rest.repos.createInOrg({ org: ORG, name: target.repo, private: true, auto_init: true })
+    created = true
+    for (const environment of config) {
+      const options = { ...target, environment_name: environment.name }
+      await octokit.request('PUT /repos/{owner}/{repo}/environments/{environment_name}', {
+        ...options, deployment_branch_policy: { protected_branches: false, custom_branch_policies: true }
+      })
+      for (const policy of policies) {
+        await octokit.request('POST /repos/{owner}/{repo}/environments/{environment_name}/deployment-branch-policies', { ...options, ...policy })
+      }
+    }
+
+    const writes = []
+    const observe = async (request, options) => {
+      if (options.method !== 'GET') writes.push({ method: options.method, url: options.url })
+      return request(options)
+    }
+    octokit.hook.wrap('request', observe)
+    try {
+      for (const nop of [true, false, false]) {
+        const plugin = new Environments(nop, octokit, target, config, logger, errors)
+        const result = await plugin.sync()
+        requireAssertion(errors.length === 0, 'environment sync reports no errors')
+        requireAssertion(!plugin.hasChanges && (!nop || !result || result.length === 0),
+          `${nop ? 'NOP' : 'apply'} recognizes all existing branch policies without changes`)
+        requireAssertion(writes.length === 0, `${nop ? 'NOP' : 'apply'} makes no writes or policy deletions`)
+        for (const environment of config) {
+          const { data } = await octokit.request('GET /repos/{owner}/{repo}/environments/{environment_name}/deployment-branch-policies', {
+            ...target, environment_name: environment.name
+          })
+          const actual = data.branch_policies.map(({ name, type }) => ({ name, type }))
+            .sort((a, b) => a.name.localeCompare(b.name))
+          const expected = [...policies].sort((a, b) => a.name.localeCompare(b.name))
+          requireAssertion(JSON.stringify(actual) === JSON.stringify(expected),
+            `${environment.name} retains every branch and tag policy`)
+        }
+      }
+      requireAssertion(config[0].deployment_branch_policy === config[1].deployment_branch_policy &&
+        Array.isArray(config[0].deployment_branch_policy.custom_branch_policies[0].names),
+      'sync leaves the shared caller configuration intact')
+    } finally {
+      octokit.hook.remove('request', observe)
+    }
+  } finally {
+    if (created) {
+      try {
+        await octokit.rest.repos.delete(target)
+        log('Phase 28 owned fixture removed')
+      } catch (error) {
+        logFail(`28: could not remove owned fixture: ${error.message}`)
+      }
+    }
+  }
+  log('Phase 28 complete')
+}
+
 async function phase26TeamSlugComparison () {
   logPhase('Phase 26: Team slug comparisons')
   const Teams = require('./lib/plugins/teams')
@@ -4256,7 +4360,8 @@ async function main () {
     ['Phase 24: Organization sync targeting', phase24OrganizationSyncTargeting],
     ['Phase 25: Archived repositories', phase25ArchivedRepositories],
     ['Phase 26: Team slug comparisons', phase26TeamSlugComparison],
-    ['Phase 27: Opt-in PR comment summary', phase27PrCommentSummary]
+    ['Phase 27: Opt-in PR comment summary', phase27PrCommentSummary],
+    ['Phase 28: Shared environment branch policies', phase28SharedEnvironmentBranchPolicies]
   ]
 
   // Subphases such as 7b run with their numbered phase.
