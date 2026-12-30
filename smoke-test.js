@@ -155,6 +155,9 @@ const STATE_FILE = process.env.SMOKE_STATE_FILE || ''
 // completed phases and assertion counts so callers need not trust the exit code alone.
 const RESULT_FILE = process.env.SMOKE_RESULT_FILE || ''
 const completedPhases = []
+// Failures are attributed to the phase that was running, for base-branch comparison.
+const failedPhases = new Set()
+let currentPhase = ''
 
 function saveState () {
   if (!STATE_FILE) return
@@ -182,7 +185,7 @@ const failures = []
 
 function log (msg) { console.log(`\x1b[36m[smoke]\x1b[0m ${msg}`) }
 function logPass (msg) { passCount++; console.log(`\x1b[32m  ✓ ${msg}\x1b[0m`) }
-function logFail (msg) { failCount++; failures.push(msg); console.log(`\x1b[31m  ✗ ${msg}\x1b[0m`) }
+function logFail (msg) { failCount++; failures.push(msg); failedPhases.add(currentPhase || 'unattributed'); console.log(`\x1b[31m  ✗ ${msg}\x1b[0m`) }
 function logPhase (msg) { console.log(`\n\x1b[35m═══ ${msg} ═══\x1b[0m`) }
 
 function assert (condition, msg) {
@@ -234,10 +237,12 @@ async function runPhase (label, fn) {
     skipNext = false
     return 'skipped'
   }
+  currentPhase = label
   assertSafeSettingsRunning()
   await fn()
   assertSafeSettingsRunning()
   completedPhases.push(label)
+  currentPhase = ''
   if (!INTERACTIVE) return 'continue'
   const action = await pause(label)
   if (action === 'skip') skipNext = true
@@ -4260,6 +4265,16 @@ async function main () {
       return phase === 0 || phaseRanges.some(([lo, hi]) => phase >= lo && phase <= hi)
     })
     : allPhases
+  const writeResult = () => {
+    if (!RESULT_FILE) return
+    fs.writeFileSync(RESULT_FILE, JSON.stringify({
+      planned: phases.map(([label]) => label),
+      completed: completedPhases,
+      failedPhases: [...failedPhases],
+      passed: passCount,
+      failed: failCount
+    }))
+  }
   if (phaseRanges && phaseRanges.some(([lo, hi]) => !allPhases.some(entry => {
     const n = phaseNumber(entry)
     return n > 0 && n >= lo && n <= hi
@@ -4351,9 +4366,12 @@ async function main () {
     } else if (err instanceof SafeSettingsExitedError) {
       logFail(`Aborting remaining phases: ${err.message}`)
     } else {
+      failedPhases.add(currentPhase || 'unattributed')
+      writeResult()
       throw err
     }
   } finally {
+    currentPhase = ''
     if (doTeardown) await teardown()
     else log('\x1b[33m[interactive] Aborted — teardown skipped.\x1b[0m')
   }
@@ -4372,14 +4390,7 @@ async function main () {
     console.log()
   }
 
-  if (RESULT_FILE) {
-    fs.writeFileSync(RESULT_FILE, JSON.stringify({
-      planned: phases.map(([label]) => label),
-      completed: completedPhases,
-      passed: passCount,
-      failed: failCount
-    }))
-  }
+  writeResult()
   process.exit(failCount > 0 ? 1 : 0)
 }
 

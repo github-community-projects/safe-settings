@@ -1154,9 +1154,9 @@ outcome label:
 | Label | Applied when |
 |---|---|
 | `triage:approve-recommended` | Validation completed and the recommendation is `true` |
-| `triage:changes-needed` | Validation found a merge conflict, a behind fork branch that disallows maintainer edits (the author must update it), failed checks, security findings, failed smoke tests, or no targeted smoke phase, or the decision model returned `false` |
+| `triage:changes-needed` | Validation found a merge conflict, a behind fork branch that disallows maintainer edits (the author must update it), failed checks, security findings, smoke failures that do not also occur on the base branch, or no targeted smoke phase, or the decision model returned `false` |
 | `triage:not-confirmed` | Triage could not confirm the problem or the fix, so validation did not run |
-| `triage:needs-maintainer` | Workflow runs for the PR are awaiting approval that triage cannot give, for example because the PR changes workflow or local action files, changed files are binary or contain NUL bytes and need manual review, or the `smoke-tests` environment is missing secrets needed by the selected phases; validation stopped early |
+| `triage:needs-maintainer` | Workflow runs for the PR are awaiting approval that triage cannot give, for example because the PR changes workflow or local action files, changed files are binary or contain NUL bytes and need manual review, the `smoke-tests` environment is missing secrets needed by the selected phases, the PR changes `smoke-test.js` so a maintainer must run its smoke tests, or every failed smoke phase also fails on the base branch; validation stopped early |
 
 Labels are applied only after rechecking that the PR head, its base branch, and
 that branch's live tip are unchanged, and applying one outcome removes the
@@ -1202,7 +1202,13 @@ expanded with the phases that create the fixtures they depend on. The smoke work
 SHA from a default-branch caller. It runs the default branch's `smoke-test.js`
 with `node` against the PR's code, so the assertions and phase selection come
 from the default branch, and a run counts as passing only when the harness
-records that every planned phase completed with no failures. The PR's code
+records that every planned phase completed with no failures. A PR that changes
+`smoke-test.js` skips the automated smoke run, because the default branch's
+assertions cannot test it. When smoke phases fail, triage reruns those phases
+(with their prerequisites) against the base commit; if every failed phase also
+fails there, the PR is labeled `triage:needs-maintainer` instead of
+`triage:changes-needed`. The rerun is a second deployment to the `smoke-tests`
+environment. The PR's code
 still runs inside the harness and through `npm start`, so the security review
 and maintainer review remain the defense against a deliberately malicious PR. Without these protections, automated smoke tests are
 blocked.

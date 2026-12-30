@@ -49,6 +49,9 @@ on:
       tests:
         description: Outcome of the smoke-test run step; empty if setup or approval stopped the job first
         value: ${{ jobs.smoke-tests.outputs.tests }}
+      failed_phases:
+        description: Comma-separated numbers of the phases with failures, plus teardown for failures outside a phase; empty if unknown
+        value: ${{ jobs.smoke-tests.outputs.failed_phases }}
   workflow_dispatch:
     inputs:
       phase:
@@ -79,6 +82,7 @@ jobs:
       config: ${{ steps.config.outcome }}
       # A zero exit counts only with a complete result summary from the harness.
       tests: ${{ steps.results.outcome == 'success' && 'success' || (steps.run.outcome == 'success' && 'failure' || steps.run.outcome) }}
+      failed_phases: ${{ steps.failed.outputs.phases }}
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
@@ -212,6 +216,21 @@ jobs:
             exit 1
           fi
           jq -r '"Completed \(.completed | length) phases: \(.passed) passed, \(.failed) failed."' "$SMOKE_RESULT_FILE"
+      - name: Record the failed phases
+        id: failed
+        if: always() && (steps.run.outcome == 'failure' || steps.results.outcome == 'failure')
+        env:
+          SMOKE_RESULT_FILE: ${{ runner.temp }}/smoke-result.json
+        run: |
+          phases=$(jq -r '[.failedPhases[]? | if . == "unattributed" then "teardown"
+            else ((capture("^Phase (?<n>[0-9]+)[a-z]?:") | .n)? // empty) end] | unique | join(",")' \
+            "$SMOKE_RESULT_FILE" 2> /dev/null || true)
+          if [[ $phases =~ ^([0-9]+|teardown)(,([0-9]+|teardown))*$ ]]; then
+            echo "phases=$phases" >> "$GITHUB_OUTPUT"
+            echo "Failed phases: $phases"
+          else
+            echo 'No failed-phase summary is available.'
+          fi
       # Cancelling stops the smoke runner before its own teardown. Restore the test
       # org (including Phase 17 app selections) from the persisted state file
       # while this job still holds the concurrency group.

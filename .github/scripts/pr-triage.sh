@@ -312,7 +312,7 @@ checks() {
 }
 
 evidence() {
-  local attributes binary
+  local attributes binary harness=''
   require_current
   mkdir -p "$triage_dir/security"
   git -c core.hooksPath=/dev/null fetch -q --no-tags --depth=1 origin "refs/pull/$PR/head"
@@ -336,12 +336,18 @@ evidence() {
       <<< "$binary" >> "$GITHUB_STEP_SUMMARY"
     fail 'Changed files with binary content cannot be reviewed.'
   fi
+  # Smoke calls run the default branch's smoke-test.js, which cannot test changes
+  # that also update its assertions, so a maintainer runs those smoke tests.
+  if [[ -n $(git diff --no-ext-diff --name-only "$BASE_SHA" "$HEAD_SHA" -- smoke-test.js) ]]; then
+    harness=changed
+    note 'Maintainer review needed: the PR changes smoke-test.js, so the trusted harness cannot run its smoke tests.'
+  fi
   # Subphases such as 7b run with their numbered phase.
   sed -n '/^  const allPhases = \[/,/^  \]/p' smoke-test.js |
     sed -nE "s/^    \\['Phase ([1-9][0-9]*)[a-z]?(: [^']+)'.*/\\1\\2/p" > "$triage_dir/phase-list"
   [[ -s $triage_dir/phase-list ]] || fail 'Could not read the trusted smoke phase registry.'
   require_current
-  output result ok
+  if [[ -n $harness ]]; then output result smoke-harness; else output result ok; fi
 }
 
 # Render untrusted model text as text, not Markdown, links, or Actions commands.
@@ -382,6 +388,22 @@ security() {
   fail 'Security review did not return a conclusive result after 2 attempts.'
 }
 
+# Phase 0 deletes the shared fixture repos and the runner adds only phase 0,
+# so include the phases that recreate fixtures the selection depends on:
+# phase 1 creates `test`, phase 4 creates `demo-repo-service1`, and phase 5
+# restores the suborg configuration.
+expand_phases() {
+  tr , '\n' <<< "$1" | while read -r phase; do
+    echo "$phase"
+    case "$phase" in
+      (2|3|11|12|13|16|19|21) echo 1 ;;
+      (5) echo 1; echo 4 ;;
+      (7|15) echo 1; echo 4; echo 5 ;;
+      (6) echo 4 ;;
+    esac
+  done | sort -nu | paste -sd, -
+}
+
 known_phases() {
   local phase
   while read -r phase; do
@@ -416,19 +438,7 @@ phases() {
     source=all-fallback
     note 'Copilot did not return a usable phase selection; running every phase instead.'
   fi
-  # Phase 0 deletes the shared fixture repos and the runner adds only phase 0,
-  # so include the phases that recreate fixtures the selection depends on:
-  # phase 1 creates `test`, phase 4 creates `demo-repo-service1`, and phase 5
-  # restores the suborg configuration.
-  selected=$(tr , '\n' <<< "$selected" | while read -r phase; do
-    echo "$phase"
-    case "$phase" in
-      (2|3|11|12|13|16|19|21) echo 1 ;;
-      (5) echo 1; echo 4 ;;
-      (7|15) echo 1; echo 4; echo 5 ;;
-      (6) echo 4 ;;
-    esac
-  done | sort -nu | paste -sd, -)
+  selected=$(expand_phases "$selected")
   output phase "$selected"
   output selection "$source"
   note "Selected smoke phases: \`$selected\`."
@@ -476,13 +486,39 @@ smoke_gate() {
   note 'Smoke tests blocked: configure required reviewers and allow only the default branch in the smoke-tests environment.'
 }
 
+# Rerun the failed phases (with their prerequisites) on the base branch to tell
+# failures the PR causes from failures the base branch already has.
+baseline_plan() {
+  local failed
+  failed=$(tr , '\n' <<< "${SMOKE_FAILED:-}" | grep -E '^[0-9]+$' | paste -sd, - || true)
+  if [[ -z $failed ]]; then
+    output run false
+    note 'No failed smoke phase to compare against the base branch.'
+    return
+  fi
+  require_current
+  output run true
+  output phase "$(expand_phases "$failed")"
+  note "Rerunning failed smoke phases \`$failed\` on base \`$BASE_SHA\`."
+}
+
+# Succeeds when every failed PR phase also failed on the base branch.
+base_explains() {
+  local phase
+  [[ -n ${SMOKE_FAILED:-} && ${BASELINE_TESTS:-} == failure && -n ${BASELINE_FAILED:-} ]] || return 1
+  while read -r phase; do
+    grep -qx "$phase" <<< "$(tr , '\n' <<< "$BASELINE_FAILED")" || return 1
+  done < <(tr , '\n' <<< "$SMOKE_FAILED")
+}
+
 coverage() {
   require_current
   local title existing issue
   title="Add smoke-test coverage for PR #$PR"
   existing=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" |
     jq -r --arg title "$title" '[.[][] | select(.title == $title and .pull_request == null
-      and any(.assignees[]; .login == "copilot-swe-agent[bot]"))][0].html_url // ""')
+      and any(.assignees[]; .login == "Copilot" or .login == "copilot-swe-agent[bot]"))]
+      | (map(select(.state == "open")) + .)[0].html_url // ""')
   if [[ -n $existing ]]; then
     issue=$existing
   else
@@ -506,7 +542,8 @@ Trusted validation results for PR #$PR
 - Checks, security review and phase selection job: $REVIEW_RESULT (checks: ${CHECKS_OUTCOME:-not completed}, diff evidence: ${EVIDENCE_OUTCOME:-not completed})
 - Security review: ${SECURITY_RESULT:-not completed}
 - Smoke-test environment gate: $GATE_RESULT (ready: ${SMOKE_READY:-false})
-- Smoke tests ($selection, phase selection: ${PHASE_SOURCE:-not completed}): $SMOKE_RESULT (configuration check: ${SMOKE_CONFIG:-not started}, test run step: ${SMOKE_TESTS:-not started})
+- Smoke tests ($selection, phase selection: ${PHASE_SOURCE:-not completed}): $SMOKE_RESULT (configuration check: ${SMOKE_CONFIG:-not started}, test run step: ${SMOKE_TESTS:-not started}, failed phases: ${SMOKE_FAILED:-none recorded})
+- Base-branch rerun of failed phases: ${BASELINE_RESULT:-skipped} (test run step: ${BASELINE_TESTS:-not started}, failed phases: ${BASELINE_FAILED:-none recorded})
 - Missing coverage issue step: $COVERAGE_RESULT ${COVERAGE_ISSUE:-}
 - Reviewed commit and base still current and eligible: $fresh
 EOF
@@ -535,8 +572,23 @@ EOF
       decision=needs-maintainer
       reason='fix the smoke-tests environment configuration reported by the smoke run'
     elif [[ ${UPDATE_OUTCOME:-} == conflict || ${UPDATE_OUTCOME:-} == author-action ||
-      ${CHECKS_OUTCOME:-} == failed || ${SECURITY_RESULT:-} == findings || ${SMOKE_TESTS:-} == failure ]]; then
+      ${CHECKS_OUTCOME:-} == failed || ${SECURITY_RESULT:-} == findings ]]; then
       decision=false
+    elif [[ ${SMOKE_TESTS:-} == failure ]]; then
+      if base_explains; then
+        decision=needs-maintainer
+        reason="fix smoke phases $SMOKE_FAILED, which also fail on the base branch"
+      elif [[ ${BASELINE_TESTS:-} == success || (${BASELINE_TESTS:-} == failure && -n ${BASELINE_FAILED:-}) ||
+        -z $(tr , '\n' <<< "${SMOKE_FAILED:-}" | grep -E '^[0-9]+$' || true) ]]; then
+        decision=false
+        note '- Smoke failures are not explained by failures on the base branch.'
+      else
+        # The comparison did not finish, so a later run retries it.
+        note '- The base-branch rerun of the failed phases did not complete.'
+      fi
+    elif [[ ${EVIDENCE_OUTCOME:-} == smoke-harness ]]; then
+      decision=needs-maintainer
+      reason="run the smoke tests with the PR's smoke-test.js changes"
     elif [[ $UPDATE_RESULT == success && $FORK_CI_RESULT == success && $REVIEW_RESULT == success &&
       $GATE_RESULT == success && $SECURITY_RESULT == clean && $SMOKE_RESULT == success &&
       ${SMOKE_TESTS:-} == success && $COVERAGE_RESULT != failure && -n ${TRIAGE_RUN:-} ]]; then
@@ -579,7 +631,7 @@ apply_outcome() {
     triage:approve-recommended) ensure_label "$outcome" 0e8a16 'PR Triage validation recommends approval' ;;
     triage:changes-needed) ensure_label "$outcome" d93f0b 'PR Triage validation found issues or missing evidence' ;;
     triage:not-confirmed) ensure_label "$outcome" fbca04 'PR Triage could not confirm the problem or the fix' ;;
-    triage:needs-maintainer) ensure_label "$outcome" 5319e7 'Maintainer must approve runs, review binary files, or fix smoke config before triage' ;;
+    triage:needs-maintainer) ensure_label "$outcome" 5319e7 'Maintainer must approve runs, review binary or smoke-test.js changes, or fix smoke setup' ;;
     *) fail "Unknown triage outcome: $outcome" ;;
   esac
   for name in triage:approve-recommended triage:changes-needed triage:not-confirmed triage:needs-maintainer; do
@@ -623,6 +675,7 @@ reject() {
 [[ $PR =~ ^[1-9][0-9]*$ ]] && sha "$REVIEWED_SHA" || fail 'Invalid PR number or reviewed SHA.'
 case "$1" in
   install|update|approve|checks|evidence|security|phases|coverage|report|label|reject) "$1" ;;
+  baseline-plan) baseline_plan ;;
   verify) verify_triage ;;
   smoke-gate) smoke_gate ;;
   *) fail 'Unknown PR triage step.' ;;
