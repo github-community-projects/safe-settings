@@ -1082,6 +1082,9 @@ node smoke-test.js --phase 26
 # Opt-in PR comments with owned PR/check-run readback (setup + Phase 27 + teardown)
 node smoke-test.js --phase 27
 
+# Repository allow_forking-only reconciliation (setup + Phase 28 + teardown)
+node smoke-test.js --phase 28
+
 # Repository and environment variables, including pagination and no-op convergence
 node smoke-test.js --phase 1,13,21
 
@@ -1262,6 +1265,7 @@ The smoke test runs the following phases:
 | **Phase 25** | Creates an owned `smoke-archived-repo`, archives it with real Settings, verifies listing-based skips make zero fixture requests, checks unknown-state and labels-only fallbacks, then verifies unarchive NOP/apply and convergence (requires only Setup; no webhooks) |
 | **Phase 26** | Creates an owned `smoke-team-slug` repo and `Smoke Team Slug 26` team, checks unchanged NOP/apply and exact permission-change diffs against the real API, then verifies one PUT and convergence while preserving inherited security-manager teams. Requires only Setup, refuses existing fixture names, and removes both fixtures even on failure. It does not require webhook forwarding. |
 | **Phase 27** | Creates an owned private `smoke-pr-comment-summary` repo, PR and check runs; calls real reporting with controlled NOP rows and reads back posted comments. Covers unset/false/true summary flags, no-op and disabled comments, subject-aware counts, errors/warnings/info, pagination and the exact truncation limit with review footers. Removes the owned repo and all its fixtures even on failure. Requires only Setup, refuses existing fixture names, and needs no webhook forwarding. This checks generated markup, not visual rendering or reconciliation. |
+| **Phase 28** | Creates an owned private `smoke-allow-forking` repo and verifies that the repository plugin detects and reconciles `allow_forking` as its only differing setting, without NOP writes or repeat apply writes. Requires only Setup and an organization that permits private repository forking; refuses an existing fixture and removes its own repo even on failure. It does not test webhook delivery. |
 | **Teardown** | Shuts down safe-settings, deletes test repos, teams, custom roles, and rulesets |
 
 Run config-loading and existing config-validation coverage with

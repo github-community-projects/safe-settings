@@ -3879,6 +3879,77 @@ async function phase26TeamSlugComparison () {
   log('Phase 26 complete')
 }
 
+async function phase28AllowForking () {
+  logPhase('Phase 28: allow_forking-only reconciliation')
+  const Repository = require('./lib/plugins/repository')
+  const target = { owner: ORG, repo: 'smoke-allow-forking' }
+  const errors = []
+  const writes = []
+  const logger = { debug () {}, info: log, warn: log, error: log }
+  const plugin = nop => new Repository(nop, octokit, target, { allow_forking: false }, null, logger, errors)
+  const requireAssertion = (condition, message) => {
+    if (!assert(condition, `28: ${message}`)) throw new Error(`Phase 28: ${message}`)
+  }
+  const observe = async (request, options) => {
+    const endpoint = octokit.request.endpoint(options)
+    if (endpoint.method !== 'GET') {
+      const body = typeof endpoint.body === 'string' ? JSON.parse(endpoint.body) : endpoint.body
+      writes.push({ method: endpoint.method, path: new URL(endpoint.url).pathname, body })
+    }
+    return request(options)
+  }
+
+  try {
+    await octokit.rest.repos.get(target)
+    throw new Error(`Phase 28 refuses to overwrite existing fixture ${target.repo}`)
+  } catch (error) {
+    if (error.status !== 404) throw error
+  }
+
+  let created = false
+  try {
+    await octokit.rest.repos.createInOrg({ org: ORG, name: target.repo, private: true, auto_init: true })
+    created = true
+    await octokit.rest.repos.update({ ...target, allow_forking: true })
+    const initial = (await octokit.rest.repos.get(target)).data
+    requireAssertion(initial.name === target.repo && initial.allow_forking === true,
+      'fixture starts with forking enabled; the test organization must allow private repository forks')
+
+    octokit.hook.wrap('request', observe)
+    const dryRun = plugin(true)
+    const commands = await dryRun.sync()
+    const diff = commands.find(command => command.action?.modifications?.allow_forking === false)
+    requireAssertion(dryRun.hasChanges && commands.length === 2 && diff &&
+      Object.keys(diff.action.modifications).every(key => ['name', 'allow_forking'].includes(key)) &&
+      Object.keys(diff.action.additions).length === 0 && Object.keys(diff.action.deletions).length === 0,
+    'NOP detects only the allow_forking modification')
+    requireAssertion(writes.length === 0 && (await octokit.rest.repos.get(target)).data.allow_forking === true,
+      'NOP makes no writes and leaves forking enabled')
+
+    const applied = plugin(false)
+    await applied.sync()
+    requireAssertion(applied.hasChanges && errors.length === 0 && writes.length === 1 &&
+      writes[0].method === 'PATCH' && writes[0].path.toLowerCase() === `/repos/${ORG}/${target.repo}`.toLowerCase() &&
+      writes[0].body?.allow_forking === false, 'apply sends one repository update disabling forking')
+    requireAssertion((await octokit.rest.repos.get(target)).data.allow_forking === false,
+      'live repository has forking disabled')
+
+    const converged = plugin(false)
+    await converged.sync()
+    requireAssertion(!converged.hasChanges && errors.length === 0 && writes.length === 1,
+      'second apply converges without additional writes')
+  } finally {
+    octokit.hook.remove('request', observe)
+    if (created) {
+      try {
+        await octokit.rest.repos.delete(target)
+      } catch (error) {
+        logFail(`28: fixture cleanup failed: ${error.message}`)
+      }
+    }
+  }
+}
+
 async function phase27PrCommentSummary () {
   logPhase('Phase 27: Opt-in PR comment summary')
   const Settings = require('./lib/settings')
@@ -4256,7 +4327,8 @@ async function main () {
     ['Phase 24: Organization sync targeting', phase24OrganizationSyncTargeting],
     ['Phase 25: Archived repositories', phase25ArchivedRepositories],
     ['Phase 26: Team slug comparisons', phase26TeamSlugComparison],
-    ['Phase 27: Opt-in PR comment summary', phase27PrCommentSummary]
+    ['Phase 27: Opt-in PR comment summary', phase27PrCommentSummary],
+    ['Phase 28: allow_forking-only reconciliation', phase28AllowForking]
   ]
 
   // Subphases such as 7b run with their numbered phase.
