@@ -2659,6 +2659,91 @@ async function phase21VariablePagination () {
   log('Phase 21 complete')
 }
 
+async function phase28EnvironmentProtectionRules () {
+  logPhase('Phase 28: Environment protection rule updates')
+  const Environments = require('./lib/plugins/environments')
+  const target = { owner: ORG, repo: 'smoke-environment-rules' }
+  const environmentName = 'smoke-environment'
+  const policy = { protected_branches: true, custom_branch_policies: false }
+  const errors = []
+  const pluginLog = { debug () {}, info: log, error: log }
+  const requireAssertion = (condition, message) => {
+    if (!assert(condition, `28: ${message}`)) throw new Error(`Phase 28: ${message}`)
+  }
+  const fields = ['wait_timer', 'prevent_self_review', 'reviewers']
+
+  // Exercise set and clear independently without requiring a plan that supports protection rules.
+  for (const field of fields) {
+    const defaults = { wait_timer: 0, prevent_self_review: false, reviewers: [] }
+    const value = field === 'wait_timer' ? 5 : field === 'prevent_self_review' ? true : [{ id: 1, type: 'User' }]
+    for (const clear of [false, true]) {
+      const writes = []
+      const client = { request: async (route, options) => { writes.push({ route, options }) } }
+      const plugin = new Environments(false, client, target, [], pluginLog, errors)
+      const existing = { name: environmentName, ...structuredClone(defaults), deployment_branch_policy: null, variables: [], deployment_protection_rules: [] }
+      const attrs = { name: environmentName, ...structuredClone(defaults), deployment_branch_policy: null, variables: [], deployment_protection_rules: [] }
+      if (clear) existing[field] = value
+      else attrs[field] = value
+      await plugin.update(existing, attrs)
+      requireAssertion(writes.length === 1 && writes[0].route === 'PUT /repos/:org/:repo/environments/:environment_name' &&
+        JSON.stringify(writes[0].options[field]) === JSON.stringify(clear ? defaults[field] : value),
+      `${field} is sent when ${clear ? 'clearing' : 'setting'} a rule`)
+      requireAssertion(fields.filter(other => other !== field).every(other => !(other in writes[0].options)),
+        `unrelated default rule fields are omitted when ${clear ? 'clearing' : 'setting'} ${field}`)
+    }
+  }
+
+  try {
+    await octokit.rest.repos.get(target)
+    throw new Error(`Phase 28 refuses to overwrite existing fixture ${target.repo}`)
+  } catch (error) {
+    if (error.status !== 404) throw error
+  }
+
+  let createdRepo = false
+  let cleanupError
+  const writes = []
+  const observe = async (request, options) => {
+    if (options.method !== 'GET') {
+      const endpoint = octokit.request.endpoint(options)
+      writes.push({ method: endpoint.method, path: new URL(endpoint.url).pathname, body: endpoint.body })
+    }
+    return request(options)
+  }
+  try {
+    await octokit.rest.repos.createInOrg({ org: ORG, name: target.repo, private: true })
+    createdRepo = true
+    await octokit.request('PUT /repos/{owner}/{repo}/environments/{environment_name}', { ...target, environment_name: environmentName })
+    const plugin = nop => new Environments(nop, octokit, target, [{ name: environmentName, deployment_branch_policy: policy }], pluginLog, errors)
+    octokit.hook.wrap('request', observe)
+    await plugin(false).sync()
+    requireAssertion(errors.length === 0, 'environment update reports no errors')
+    requireAssertion(writes.length === 1 && writes[0].method === 'PUT' &&
+      writes[0].path === `/repos/${ORG}/${target.repo}/environments/${environmentName}` &&
+      JSON.stringify(writes[0].body.deployment_branch_policy) === JSON.stringify(policy) &&
+      fields.every(field => !(field in writes[0].body)),
+    'existing environment receives only the configured branch policy, without default protection rules')
+    const { data: environment } = await octokit.request('GET /repos/{owner}/{repo}/environments/{environment_name}', { ...target, environment_name: environmentName })
+    requireAssertion(environment.deployment_branch_policy?.protected_branches === true &&
+      environment.deployment_branch_policy?.custom_branch_policies === false,
+    'branch policy is applied on the live environment')
+    await plugin(false).sync()
+    requireAssertion(writes.length === 1 && errors.length === 0, 'repeated apply converges without another write')
+  } finally {
+    octokit.hook.remove('request', observe)
+    if (createdRepo) {
+      try {
+        await octokit.rest.repos.delete(target)
+      } catch (error) {
+        logFail(`28: fixture cleanup failed: ${error.message}`)
+        cleanupError = error
+      }
+    }
+  }
+  if (cleanupError) throw cleanupError
+  log('Phase 28 complete')
+}
+
 async function teardown () {
   logPhase('Phase 9: Teardown')
 
@@ -4256,7 +4341,8 @@ async function main () {
     ['Phase 24: Organization sync targeting', phase24OrganizationSyncTargeting],
     ['Phase 25: Archived repositories', phase25ArchivedRepositories],
     ['Phase 26: Team slug comparisons', phase26TeamSlugComparison],
-    ['Phase 27: Opt-in PR comment summary', phase27PrCommentSummary]
+    ['Phase 27: Opt-in PR comment summary', phase27PrCommentSummary],
+    ['Phase 28: Environment protection rule updates', phase28EnvironmentProtectionRules]
   ]
 
   // Subphases such as 7b run with their numbered phase.
