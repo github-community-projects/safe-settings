@@ -16,3 +16,15 @@ updates:
     directory: "/" # Location of package manifests
     schedule:
       interval: "monthly"
+
+  - package-ecosystem: "docker"
+    directory: "/" # Location of the Dockerfile
+    schedule:
+      interval: "monthly"
+    commit-message:
+      prefix: build
+      include: scope
+    ignore:
+      # Move to a new Node major deliberately, alongside engines, .nvmrc and CI
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
